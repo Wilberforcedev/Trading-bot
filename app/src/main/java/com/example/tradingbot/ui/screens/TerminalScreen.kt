@@ -1,24 +1,26 @@
 package com.example.tradingbot.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,10 +28,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -40,19 +39,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.tradingbot.model.BotConfig
+import com.example.tradingbot.model.Candle
+import com.example.tradingbot.model.IndicatorValues
 import com.example.tradingbot.model.MarketSymbol
 import com.example.tradingbot.model.MarketSymbols
 import com.example.tradingbot.model.SignalType
+import com.example.tradingbot.model.StrategyType
 import com.example.tradingbot.model.Trade
+import com.example.tradingbot.model.TradeStatus
 import com.example.tradingbot.ui.MainViewModel
+import com.example.tradingbot.ui.components.NumberChoices
+import com.example.tradingbot.ui.components.SectionTitle
+import com.example.tradingbot.ui.components.StatItem
+import com.example.tradingbot.ui.components.TradingCard
 import com.example.tradingbot.ui.components.TradingChart
+import com.example.tradingbot.ui.money
+import com.example.tradingbot.ui.price
 import com.example.tradingbot.ui.theme.AccentCyan
 import com.example.tradingbot.ui.theme.AccentGold
 import com.example.tradingbot.ui.theme.BorderStroke
@@ -61,734 +71,382 @@ import com.example.tradingbot.ui.theme.PrimaryBlue
 import com.example.tradingbot.ui.theme.ProfitGreen
 import com.example.tradingbot.ui.theme.SurfaceDark
 import com.example.tradingbot.ui.theme.SurfaceElevated
-import com.example.tradingbot.ui.theme.SurfaceVariantDark
 import com.example.tradingbot.ui.theme.TextMuted
 import com.example.tradingbot.ui.theme.TextPrimary
 import com.example.tradingbot.ui.theme.TextSecondary
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun TerminalScreen(viewModel: MainViewModel) {
+    val config by viewModel.botConfig.collectAsState()
     val balance by viewModel.balance.collectAsState()
+    val running by viewModel.isBotRunning.collectAsState()
+    val stake by viewModel.currentStake.collectAsState()
+    val step by viewModel.martingaleStep.collectAsState()
+    val speed by viewModel.simulationSpeed.collectAsState()
     val candles by viewModel.candles.collectAsState()
     val currentPrice by viewModel.currentPrice.collectAsState()
-    val activeTrades by viewModel.activeTrades.collectAsState()
-    val isBotRunning by viewModel.isBotRunning.collectAsState()
-    val currentStake by viewModel.currentStake.collectAsState()
-    val martingaleStep by viewModel.martingaleStep.collectAsState()
-    val indicatorValues by viewModel.indicatorValues.collectAsState()
-    val botLogs by viewModel.botLogs.collectAsState()
-    val botConfig by viewModel.botConfig.collectAsState()
-    val simulationSpeed by viewModel.simulationSpeed.collectAsState()
-
-    val currentSymbol = MarketSymbols.find(botConfig.selectedSymbol)
+    val indicators by viewModel.indicatorValues.collectAsState()
+    val openTrades by viewModel.activeTrades.collectAsState()
+    val logs by viewModel.botLogs.collectAsState()
+    val market = MarketSymbols.find(config.selectedSymbol)
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item { AccountHeader(balance, running, step, stake) }
+        item { MarketPicker(market) { viewModel.setSymbol(it) } }
+        item { MarketChart(market, config, candles, currentPrice) }
+        item { TechnicalSignals(indicators, config.strategy) }
+
+        if (openTrades.isNotEmpty()) {
+            item { SectionTitle("ACTIVE EXPIRING ORDERS (${openTrades.size})") }
+            items(openTrades, key = { it.id }) { trade -> ActiveOrder(trade, currentPrice) }
+        }
         item {
-            Spacer(modifier = Modifier.height(6.dp))
-            // Account Balance & Status Bar
-            AccountHeaderCard(
-                balance = balance,
-                isBotRunning = isBotRunning,
-                martingaleStep = martingaleStep,
-                currentStake = currentStake
+            TradingControls(
+                running = running,
+                stake = stake,
+                speed = speed,
+                onToggle = { if (running) viewModel.stopBot() else viewModel.startBot() },
+                onTrade = viewModel::executeManualTrade,
+                onSpeedChange = viewModel::setSimulationSpeed,
+                onReset = viewModel::resetMartingale
             )
         }
-
-        item {
-            // Market Asset Selector Row (Forex & OTC Stocks)
-            AssetSelectorRow(
-                selectedSymbol = currentSymbol,
-                onSymbolSelected = {
-                    if (viewModel.setSymbol(it)) {
-                        viewModel.updateConfig(botConfig.copy(selectedSymbol = it.code))
-                    }
-                }
-            )
-        }
-
-        item {
-            // Candlestick Chart with SMA Overlays
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, BorderStroke, RoundedCornerShape(16.dp))
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = currentSymbol.code,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(ProfitGreen.copy(alpha = 0.15f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "${(currentSymbol.payoutRate * 100).toInt()}% PAYOUT",
-                                        color = ProfitGreen,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                            Text(
-                                text = String.format("%.5f", currentPrice),
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                        }
-
-                        // Chart legend
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(AccentGold)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "SMA(${botConfig.fastSmaPeriod})",
-                                    fontSize = 11.sp,
-                                    color = AccentGold
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(AccentCyan)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "SMA(${botConfig.slowSmaPeriod})",
-                                    fontSize = 11.sp,
-                                    color = AccentCyan
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    TradingChart(
-                        candles = candles,
-                        currentPrice = currentPrice,
-                        fastSmaPeriod = botConfig.fastSmaPeriod,
-                        slowSmaPeriod = botConfig.slowSmaPeriod
-                    )
-                }
-            }
-        }
-
-        item {
-            // Live Technical Indicators & ML Probabilities
-            IndicatorDashboardCard(
-                indicators = indicatorValues,
-                strategy = botConfig.strategy
-            )
-        }
-
-        if (activeTrades.isNotEmpty()) {
-            item {
-                ActiveTradesSection(
-                    activeTrades = activeTrades,
-                    currentPrice = currentPrice
-                )
-            }
-        }
-
-        item {
-            // Execution Deck: CALL / PUT + Bot Start/Pause + Speed Controls
-            ExecutionControlsDeck(
-                isBotRunning = isBotRunning,
-                currentStake = currentStake,
-                martingaleStep = martingaleStep,
-                simulationSpeed = simulationSpeed,
-                onStartBot = { viewModel.startBot() },
-                onStopBot = { viewModel.stopBot() },
-                onCall = { viewModel.executeManualTrade(SignalType.CALL) },
-                onPut = { viewModel.executeManualTrade(SignalType.PUT) },
-                onSpeedChanged = { viewModel.setSimulationSpeed(it) },
-                onResetMartingale = { viewModel.resetMartingale() }
-            )
-        }
-
-        item {
-            // Bot Terminal Console
-            TerminalConsoleCard(logs = botLogs)
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-        }
+        item { TerminalConsole(logs) }
     }
 }
 
 @Composable
-fun AccountHeaderCard(
-    balance: Double,
-    isBotRunning: Boolean,
-    martingaleStep: Int,
-    currentStake: Double
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, BorderStroke, RoundedCornerShape(16.dp))
-    ) {
+private fun AccountHeader(balance: Double, running: Boolean, step: Int, stake: Double) {
+    TradingCard {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "VIRTUAL BALANCE",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextSecondary,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = "$${String.format("%,.2f", balance)}",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = TextPrimary
-                )
+            Column(modifier = Modifier.weight(1f)) {
+                SectionTitle("VIRTUAL BALANCE")
+                Text(money(balance), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
             }
-
-            Column(horizontalAlignment = Alignment.End) {
-                // Bot Running Badge
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (isBotRunning) ProfitGreen.copy(alpha = 0.2f) else SurfaceElevated)
-                        .border(
-                            1.dp,
-                            if (isBotRunning) ProfitGreen else TextMuted,
-                            RoundedCornerShape(20.dp)
-                        )
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (isBotRunning) ProfitGreen else TextMuted)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isBotRunning) "BOT ACTIVE" else "BOT PAUSED",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isBotRunning) ProfitGreen else TextSecondary
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Step $martingaleStep: $${String.format("%.2f", currentStake)}",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AccentGold
-                )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BotStatus(running)
+                Text("Step $step · ${money(stake)}", fontSize = 12.sp, color = AccentGold)
             }
         }
     }
 }
 
 @Composable
-fun AssetSelectorRow(
-    selectedSymbol: MarketSymbol,
-    onSymbolSelected: (MarketSymbol) -> Unit
-) {
-    val scrollState = rememberScrollState()
+private fun BotStatus(running: Boolean) {
+    val color = if (running) ProfitGreen else TextMuted
+    val background = if (running) ProfitGreen.copy(alpha = 0.2f) else SurfaceElevated
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(scrollState),
+            .background(background, CircleShape)
+            .border(1.dp, color, CircleShape)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Spacer(Modifier.size(6.dp).background(color, CircleShape))
+        Text(
+            text = if (running) "BOT ACTIVE" else "BOT PAUSED",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (running) ProfitGreen else TextSecondary
+        )
+    }
+}
+
+private val MarketSymbol.payoutLabel: String
+    get() = "${(payoutRate * 100).toInt()}%"
+
+@Composable
+private fun MarketPicker(selected: MarketSymbol, onSelect: (MarketSymbol) -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        MarketSymbols.ALL.forEach { symbol ->
-            val isSelected = symbol.code == selectedSymbol.code
-            Box(
+        items(MarketSymbols.ALL, key = { it.code }) { symbol ->
+            val active = symbol.code == selected.code
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isSelected) PrimaryBlue else SurfaceDark)
-                    .border(
-                        1.dp,
-                        if (isSelected) PrimaryBlue else BorderStroke,
-                        RoundedCornerShape(10.dp)
-                    )
-                    .clickable { onSymbolSelected(symbol) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clip(shape)
+                    .background(if (active) PrimaryBlue else SurfaceDark)
+                    .border(1.dp, if (active) PrimaryBlue else BorderStroke, shape)
                     .testTag("asset_chip_${symbol.code.replace(" ", "_")}")
+                    .selectable(active, role = Role.RadioButton) { onSelect(symbol) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = symbol.code,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isSelected) Color.White else TextPrimary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${(symbol.payoutRate * 100).toInt()}%",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isSelected) Color.White.copy(alpha = 0.85f) else ProfitGreen
-                    )
-                }
+                Text(
+                    symbol.code,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    color = if (active) Color.White else TextPrimary
+                )
+                Text(
+                    symbol.payoutLabel,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (active) Color.White.copy(alpha = 0.85f) else ProfitGreen
+                )
             }
         }
     }
 }
 
 @Composable
-fun IndicatorDashboardCard(
-    indicators: com.example.tradingbot.model.IndicatorValues,
-    strategy: com.example.tradingbot.model.StrategyType
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, BorderStroke, RoundedCornerShape(16.dp))
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "TECHNICAL SIGNALS (${strategy.displayName})",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextSecondary,
-                    letterSpacing = 0.5.sp
-                )
-                Text(
-                    text = "M1 TIMEFRAME",
-                    fontSize = 10.sp,
-                    color = AccentCyan,
-                    fontWeight = FontWeight.SemiBold
-                )
+private fun MarketChart(market: MarketSymbol, config: BotConfig, candles: List<Candle>, currentPrice: Double) {
+    TradingCard(padding = 12.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(market.code, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text(price(currentPrice), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
             }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "SIMULATION · ${market.payoutLabel} PAYOUT",
+                    color = ProfitGreen,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AverageLegend(config.fastSmaPeriod, AccentGold)
+                    AverageLegend(config.slowSmaPeriod, AccentCyan)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        TradingChart(candles, currentPrice, config.fastSmaPeriod, config.slowSmaPeriod)
+    }
+}
 
-            Spacer(modifier = Modifier.height(10.dp))
+@Composable
+private fun AverageLegend(period: Int, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Spacer(Modifier.size(8.dp).background(color, CircleShape))
+        Text("SMA($period)", fontSize = 11.sp, color = color)
+    }
+}
 
-            // Metrics row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricPill(
-                    label = "Fast SMA",
-                    value = indicators.fastSma?.let { String.format("%.5f", it) } ?: "—",
-                    color = AccentGold
-                )
-                MetricPill(
-                    label = "Slow SMA",
-                    value = indicators.slowSma?.let { String.format("%.5f", it) } ?: "—",
-                    color = AccentCyan
-                )
-                MetricPill(
-                    label = "Awesome Osc.",
-                    value = indicators.awesomeOscillator?.let { String.format("%+.4f", it) } ?: "—",
-                    color = if ((indicators.awesomeOscillator ?: 0.0) >= 0) ProfitGreen else LossRed
-                )
-                MetricPill(
-                    label = "CCI(20)",
-                    value = indicators.cci?.let { String.format("%.1f", it) } ?: "—",
+@Composable
+private fun TechnicalSignals(indicators: IndicatorValues, strategy: StrategyType) {
+    val oscillator = indicators.awesomeOscillator
+    TradingCard(padding = 14.dp) {
+        SectionTitle("TECHNICAL SIGNALS · ${strategy.displayName}")
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+        ) {
+            StatItem("Fast SMA", indicators.fastSma?.let(::price) ?: "—", AccentGold)
+            StatItem("Slow SMA", indicators.slowSma?.let(::price) ?: "—", AccentCyan)
+            StatItem(
+                "Awesome Osc.",
+                oscillator?.let { "%+.4f".format(Locale.US, it) } ?: "—",
+                if ((oscillator ?: 0.0) >= 0) ProfitGreen else LossRed
+            )
+            StatItem("CCI(20)", indicators.cci?.let { "%.1f".format(Locale.US, it) } ?: "—")
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            SignalScore("CALL", indicators.mlCallProbability, ProfitGreen)
+            SignalScore("PUT", indicators.mlPutProbability, LossRed)
+        }
+        LinearProgressIndicator(
+            progress = { indicators.mlCallProbability },
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(8.dp).clip(RoundedCornerShape(4.dp)),
+            color = ProfitGreen,
+            trackColor = LossRed
+        )
+    }
+}
+
+@Composable
+private fun SignalScore(label: String, score: Float, color: Color) {
+    Text(
+        text = "$label SCORE  ${(score * 100).roundToInt()}%",
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        color = color
+    )
+}
+
+private val SignalType.buttonColor: Color
+    get() = if (this == SignalType.CALL) ProfitGreen else LossRed
+
+@Composable
+private fun ActiveOrder(trade: Trade, currentPrice: Double) {
+    val remaining = (trade.closeTime - System.currentTimeMillis()).coerceAtLeast(0L) / 1_000
+    val (label, color) = when (trade.type.outcome(trade.entryPrice, currentPrice)) {
+        TradeStatus.WON -> "IN THE MONEY" to ProfitGreen
+        TradeStatus.LOST -> "OUT OF MONEY" to LossRed
+        TradeStatus.DRAW -> "AT THE MONEY" to AccentGold
+        TradeStatus.ACTIVE -> "OPEN" to TextSecondary
+    }
+    TradingCard(padding = 12.dp, color = SurfaceElevated, borderColor = color.copy(alpha = 0.5f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = trade.type.name,
+                modifier = Modifier
+                    .background(trade.type.buttonColor, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                color = Color.Black,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "${trade.symbol} · ${money(trade.stake)}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // ML Probabilities progress bar
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "CALL PROBABILITY: ${(indicators.mlCallProbability * 100).toInt()}%",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = ProfitGreen
-                    )
-                    Text(
-                        text = "PUT PROBABILITY: ${(indicators.mlPutProbability * 100).toInt()}%",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = LossRed
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { indicators.mlCallProbability },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = ProfitGreen,
-                    trackColor = LossRed
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun MetricPill(label: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text = label, fontSize = 10.sp, color = TextMuted)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(text = value, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = color)
-    }
-}
-
-@Composable
-fun ActiveTradesSection(
-    activeTrades: List<Trade>,
-    currentPrice: Double
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "ACTIVE EXPIRING ORDERS (${activeTrades.size})",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextSecondary
-        )
-        activeTrades.forEach { trade ->
-            val remainingMs = maxOf(0L, trade.closeTime - System.currentTimeMillis())
-            val remainingSec = (remainingMs / 1000).toInt()
-            val isInTheMoney = when (trade.type) {
-                SignalType.CALL -> currentPrice > trade.entryPrice
-                SignalType.PUT -> currentPrice < trade.entryPrice
-            }
-
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        1.dp,
-                        if (isInTheMoney) ProfitGreen.copy(alpha = 0.5f) else LossRed.copy(alpha = 0.5f),
-                        RoundedCornerShape(12.dp)
-                    )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (trade.type == SignalType.CALL) ProfitGreen else LossRed)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = trade.type.name,
-                                color = Color.Black,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "${trade.symbol} • $${String.format("%.2f", trade.stake)}",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Strike: ${String.format("%.5f", trade.entryPrice)} | Cur: ${String.format("%.5f", currentPrice)}",
-                                fontSize = 11.sp,
-                                color = TextSecondary
-                            )
-                        }
-                    }
-
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "${remainingSec}s",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = AccentGold
-                        )
-                        Text(
-                            text = if (isInTheMoney) "IN THE MONEY" else "OUT OF MONEY",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isInTheMoney) ProfitGreen else LossRed
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ExecutionControlsDeck(
-    isBotRunning: Boolean,
-    currentStake: Double,
-    martingaleStep: Int,
-    simulationSpeed: Int,
-    onStartBot: () -> Unit,
-    onStopBot: () -> Unit,
-    onCall: () -> Unit,
-    onPut: () -> Unit,
-    onSpeedChanged: (Int) -> Unit,
-    onResetMartingale: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, BorderStroke, RoundedCornerShape(16.dp))
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Speed & Reset Controls row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "SIM SPEED:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    listOf(1, 2, 5).forEach { speed ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (simulationSpeed == speed) PrimaryBlue else SurfaceVariantDark)
-                                .clickable { onSpeedChanged(speed) }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "${speed}X",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (simulationSpeed == speed) Color.White else TextSecondary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onResetMartingale,
-                    modifier = Modifier.height(32.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Reset Martingale",
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Reset Stake", fontSize = 11.sp)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Main CALL and PUT Manual Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // CALL BUTTON (Green)
-                Button(
-                    onClick = onCall,
-                    colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                        .testTag("call_button")
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "▲ HIGHER (CALL)",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.Black
-                        )
-                        Text(
-                            text = "Stake $${String.format("%.2f", currentStake)}",
-                            fontSize = 11.sp,
-                            color = Color.Black.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-
-                // PUT BUTTON (Red)
-                Button(
-                    onClick = onPut,
-                    colors = ButtonDefaults.buttonColors(containerColor = LossRed),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                        .testTag("put_button")
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "▼ LOWER (PUT)",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "Stake $${String.format("%.2f", currentStake)}",
-                            fontSize = 11.sp,
-                            color = Color.White.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Bot Automation Toggle
-            Button(
-                onClick = if (isBotRunning) onStopBot else onStartBot,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isBotRunning) LossRed.copy(alpha = 0.85f) else PrimaryBlue
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("bot_toggle_button")
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = if (isBotRunning) "Pause Bot" else "Start Bot",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isBotRunning) "PAUSE AUTOMATED BOT" else "START AUTOMATED TRADING BOT",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TerminalConsoleCard(logs: List<String>) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF070B14)),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, BorderStroke, RoundedCornerShape(16.dp))
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(ProfitGreen)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "BOT TERMINAL CONSOLE",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextSecondary,
-                        letterSpacing = 0.5.sp
-                    )
-                }
                 Text(
-                    text = "${logs.size} LOGS",
-                    fontSize = 10.sp,
-                    color = TextMuted
+                    text = "Strike ${price(trade.entryPrice)} · Now ${price(currentPrice)}",
+                    fontSize = 11.sp,
+                    color = TextSecondary
                 )
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF03070E))
-                    .padding(8.dp)
-            ) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(logs) { log ->
-                        val color = when {
-                            log.contains("WON") -> ProfitGreen
-                            log.contains("LOST") -> LossRed
-                            log.contains("CALL") -> AccentCyan
-                            log.contains("PUT") -> AccentGold
-                            else -> Color(0xFF90A4AE)
-                        }
-                        Text(
-                            text = log,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = color,
-                            modifier = Modifier.padding(vertical = 1.dp)
-                        )
-                    }
-                }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("${remaining}s", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = AccentGold)
+                Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = color)
             }
         }
     }
+}
+
+@Composable
+private fun TradingControls(
+    running: Boolean,
+    stake: Double,
+    speed: Int,
+    onToggle: () -> Unit,
+    onTrade: (SignalType) -> Unit,
+    onSpeedChange: (Int) -> Unit,
+    onReset: () -> Unit
+) {
+    TradingCard(padding = 14.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionTitle("SPEED")
+            NumberChoices(listOf(1, 2, 5), speed, PrimaryBlue, suffix = "X", onSelect = onSpeedChange)
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+                onClick = onReset,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Reset Stake", fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SignalType.entries.forEach { signal ->
+                TradeButton(signal, stake, Modifier.weight(1f)) { onTrade(signal) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = onToggle,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (running) LossRed.copy(alpha = 0.85f) else PrimaryBlue
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bot_toggle_button")
+        ) {
+            if (!running) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = if (running) "PAUSE AUTOMATED BOT" else "START AUTOMATED TRADING BOT",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun TradeButton(signal: SignalType, stake: Double, modifier: Modifier, onClick: () -> Unit) {
+    val isCall = signal == SignalType.CALL
+    val textColor = if (isCall) Color.Black else Color.White
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(containerColor = signal.buttonColor),
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = PaddingValues(6.dp),
+        modifier = modifier.heightIn(min = 54.dp).testTag(if (isCall) "call_button" else "put_button")
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = if (isCall) "▲ HIGHER (CALL)" else "▼ LOWER (PUT)",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = textColor
+            )
+            Text("Stake ${money(stake)}", fontSize = 11.sp, color = textColor.copy(alpha = 0.8f))
+        }
+    }
+}
+
+@Composable
+private fun TerminalConsole(logs: List<String>) {
+    TradingCard(padding = 12.dp, color = Color(0xFF070B14)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(Modifier.size(8.dp).background(ProfitGreen, CircleShape))
+            SectionTitle("BOT TERMINAL CONSOLE", Modifier.weight(1f))
+            Text("${logs.size} LOGS", fontSize = 10.sp, color = TextMuted)
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .background(Color(0xFF03070E), RoundedCornerShape(8.dp)),
+            contentPadding = PaddingValues(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            items(logs) { log ->
+                Text(log, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = logColor(log))
+            }
+        }
+    }
+}
+
+private fun logColor(message: String): Color = when {
+    message.contains("won", ignoreCase = true) -> ProfitGreen
+    message.contains("lost", ignoreCase = true) -> LossRed
+    "CALL" in message -> AccentCyan
+    "PUT" in message -> AccentGold
+    else -> Color(0xFF90A4AE)
 }

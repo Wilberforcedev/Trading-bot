@@ -2,28 +2,42 @@ package com.example.tradingbot.model
 
 enum class SignalType {
     CALL,
-    PUT
+    PUT;
+
+    fun outcome(entryPrice: Double, closePrice: Double): TradeStatus = when {
+        closePrice == entryPrice -> TradeStatus.DRAW
+        this == CALL && closePrice > entryPrice -> TradeStatus.WON
+        this == PUT && closePrice < entryPrice -> TradeStatus.WON
+        else -> TradeStatus.LOST
+    }
 }
 
 enum class TradeStatus {
     ACTIVE,
     WON,
     LOST,
-    DRAW
+    DRAW;
+
+    fun profitLoss(stake: Double, payoutRate: Double): Double = when (this) {
+        WON -> stake * payoutRate
+        LOST -> -stake
+        DRAW, ACTIVE -> 0.0
+    }
 }
 
+// Enum names are stored in preferences and trade history.
 enum class StrategyType(val displayName: String, val description: String) {
     SMA_CROSSOVER(
-        "SMA Crossover (3/8)",
-        "Fast SMA(3) cross over Slow SMA(8) combined with 3-candle price momentum confirmation."
+        "SMA Crossover",
+        "The fast average crosses the slow average and the last three closes move in the same direction."
     ),
     PRICE_ACTION_TREND(
-        "Price Action Trend (8/50)",
-        "Consecutive 3-candle momentum aligned with Long SMA(50) and Short SMA(8) trend direction."
+        "Price Action Trend",
+        "Three rising closes give a CALL signal. Three falling closes give a PUT signal."
     ),
     ML_ENSEMBLE(
-        "ML Multi-Indicator Ensemble",
-        "Probabilistic classifier combining Awesome Oscillator, Parabolic SAR, CCI, and MACD signals."
+        "Indicator Ensemble",
+        "Combines the Awesome Oscillator, Parabolic SAR, CCI and MACD into a weighted score."
     )
 }
 
@@ -49,14 +63,23 @@ data class Trade(
     val profitLoss: Double = 0.0,
     val martingaleStep: Int = 1,
     val strategy: StrategyType = StrategyType.SMA_CROSSOVER
-)
+) {
+    fun settle(price: Double, payoutRate: Double): Trade {
+        val outcome = type.outcome(entryPrice, price)
+        return copy(
+            closePrice = price,
+            status = outcome,
+            profitLoss = outcome.profitLoss(stake, payoutRate)
+        )
+    }
+}
 
 data class BotConfig(
     val initialDeposit: Double = 1200.0,
     val baseStake: Double = 1.0,
     val martingaleMultiplier: Double = 2.0,
     val maxMartingaleSteps: Int = 7,
-    val payoutPercentage: Double = 0.92, // 92% payout standard
+    val payoutPercentage: Double = 0.92,
     val expirationSeconds: Int = 60,
     val cooldownSeconds: Int = 55,
     val selectedSymbol: String = "EUR/USD",
@@ -77,9 +100,14 @@ data class IndicatorValues(
     val macdSignal: Double? = null,
     val psar: Double? = null,
     val mlCallProbability: Float = 0.50f,
-    val mlPutProbability: Float = 0.50f,
-    val activeSignal: SignalType? = null
-)
+    val mlPutProbability: Float = 0.50f
+) {
+    fun ensembleSignal(threshold: Float): SignalType? = when {
+        mlPutProbability >= threshold -> SignalType.PUT
+        mlCallProbability >= threshold -> SignalType.CALL
+        else -> null
+    }
+}
 
 data class BacktestSummary(
     val fileName: String,
@@ -87,7 +115,7 @@ data class BacktestSummary(
     val totalOrders: Int,
     val wins: Int,
     val draws: Int,
-    val loses: Int,
+    val losses: Int,
     val winRate: Double,
     val netProfit: Double,
     val simulatedBalance: Double

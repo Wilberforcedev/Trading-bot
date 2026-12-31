@@ -19,7 +19,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -30,11 +32,17 @@ import com.example.tradingbot.model.Candle
 import com.example.tradingbot.ui.theme.AccentCyan
 import com.example.tradingbot.ui.theme.AccentGold
 import com.example.tradingbot.ui.theme.LossRed
+import com.example.tradingbot.ui.theme.PrimaryBlue
 import com.example.tradingbot.ui.theme.ProfitGreen
 import com.example.tradingbot.ui.theme.SurfaceElevated
 import com.example.tradingbot.ui.theme.TextMuted
-import kotlin.math.max
-import kotlin.math.min
+import java.util.Locale
+import kotlin.math.abs
+
+private const val VISIBLE_CANDLES = 40
+private const val GRID_INTERVALS = 4
+private val gridDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+private val priceDash = PathEffect.dashPathEffect(floatArrayOf(8f, 4f))
 
 @Composable
 fun TradingChart(
@@ -44,195 +52,138 @@ fun TradingChart(
     slowSmaPeriod: Int = 8,
     modifier: Modifier = Modifier
 ) {
-    if (candles.isEmpty()) {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(240.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(SurfaceElevated),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("Waiting for market data...", color = TextMuted, fontSize = 13.sp)
-        }
-        return
-    }
-
-    val displayCandles = remember(candles) { candles.takeLast(40) }
-    val fastSmaList = remember(displayCandles, fastSmaPeriod) {
-        TechnicalIndicators.calculateSMA(displayCandles, fastSmaPeriod)
-    }
-    val slowSmaList = remember(displayCandles, slowSmaPeriod) {
-        TechnicalIndicators.calculateSMA(displayCandles, slowSmaPeriod)
-    }
-
-    val textMeasurer = rememberTextMeasurer()
-
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(240.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0D1424))
-            .padding(vertical = 8.dp)
+            .background(if (candles.isEmpty()) SurfaceElevated else Color(0xFF0D1424))
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val width = size.width
-            val height = size.height
+        if (candles.isEmpty()) {
+            Text("Waiting for market data…", color = TextMuted, fontSize = 13.sp)
+            return@Box
+        }
 
-            val rightPadding = 56.dp.toPx()
-            val chartWidth = width - rightPadding
-            val numCandles = displayCandles.size
-            val candleSlotWidth = chartWidth / numCandles.coerceAtLeast(1)
-            val candleBodyWidth = (candleSlotWidth * 0.65f).coerceIn(2f, 16f)
+        val window = remember(candles, fastSmaPeriod, slowSmaPeriod) {
+            ChartWindow(candles, fastSmaPeriod, slowSmaPeriod)
+        }
+        val measurer = rememberTextMeasurer()
+        Canvas(Modifier.fillMaxSize()) {
+            val plotWidth = size.width - 56.dp.toPx()
+            if (plotWidth <= 0f) return@Canvas
 
-            var minPrice = displayCandles.minOf { it.low }
-            var maxPrice = displayCandles.maxOf { it.high }
-
-            // Include SMA and current price in scale calculation
-            fastSmaList.filterNotNull().forEach {
-                minPrice = min(minPrice, it)
-                maxPrice = max(maxPrice, it)
-            }
-            slowSmaList.filterNotNull().forEach {
-                minPrice = min(minPrice, it)
-                maxPrice = max(maxPrice, it)
-            }
-            minPrice = min(minPrice, currentPrice)
-            maxPrice = max(maxPrice, currentPrice)
-
-            val priceSpan = (maxPrice - minPrice).let { if (it == 0.0) 0.0001 else it }
-            val paddingRatio = 0.08
-            val paddedMin = minPrice - priceSpan * paddingRatio
-            val paddedMax = maxPrice + priceSpan * paddingRatio
-            val paddedSpan = paddedMax - paddedMin
-
-            fun priceToY(price: Double): Float {
-                return (height - ((price - paddedMin) / paddedSpan * height)).toFloat()
-            }
-
-            // Draw horizontal grid lines & price labels
-            val gridSteps = 4
-            for (step in 0..gridSteps) {
-                val stepPrice = paddedMin + (paddedSpan / gridSteps) * step
-                val y = priceToY(stepPrice)
-                drawLine(
-                    color = Color(0x1FFFFFFF),
-                    start = Offset(0f, y),
-                    end = Offset(chartWidth, y),
-                    strokeWidth = 1f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                )
-
-                val label = String.format("%.4f", stepPrice)
-                drawText(
-                    textMeasurer = textMeasurer,
-                    text = label,
-                    topLeft = Offset(chartWidth + 4.dp.toPx(), y - 7.dp.toPx()),
-                    style = TextStyle(color = Color(0xFF78909C), fontSize = 9.sp)
-                )
-            }
-
-            // Draw Candlesticks
-            displayCandles.forEachIndexed { index, candle ->
-                val centerX = index * candleSlotWidth + candleSlotWidth / 2f
-                val openY = priceToY(candle.open)
-                val closeY = priceToY(candle.close)
-                val highY = priceToY(candle.high)
-                val lowY = priceToY(candle.low)
-
-                val isBullish = candle.close >= candle.open
-                val candleColor = if (isBullish) ProfitGreen else LossRed
-
-                // Wick
-                drawLine(
-                    color = candleColor,
-                    start = Offset(centerX, highY),
-                    end = Offset(centerX, lowY),
-                    strokeWidth = 1.5f
-                )
-
-                // Body
-                val bodyTop = min(openY, closeY)
-                val bodyHeight = max(abs(closeY - openY), 2f)
-                drawRect(
-                    color = candleColor,
-                    topLeft = Offset(centerX - candleBodyWidth / 2f, bodyTop),
-                    size = Size(candleBodyWidth, bodyHeight)
-                )
-            }
-
-            // Draw Fast SMA line (Golden)
-            val fastSmaPath = Path()
-            var fastStarted = false
-            fastSmaList.forEachIndexed { index, sma ->
-                if (sma != null) {
-                    val x = index * candleSlotWidth + candleSlotWidth / 2f
-                    val y = priceToY(sma)
-                    if (!fastStarted) {
-                        fastSmaPath.moveTo(x, y)
-                        fastStarted = true
-                    } else {
-                        fastSmaPath.lineTo(x, y)
-                    }
-                }
-            }
-            if (fastStarted) {
-                drawPath(
-                    path = fastSmaPath,
-                    color = AccentGold,
-                    style = Stroke(width = 2f)
-                )
-            }
-
-            // Draw Slow SMA line (Cyan)
-            val slowSmaPath = Path()
-            var slowStarted = false
-            slowSmaList.forEachIndexed { index, sma ->
-                if (sma != null) {
-                    val x = index * candleSlotWidth + candleSlotWidth / 2f
-                    val y = priceToY(sma)
-                    if (!slowStarted) {
-                        slowSmaPath.moveTo(x, y)
-                        slowStarted = true
-                    } else {
-                        slowSmaPath.lineTo(x, y)
-                    }
-                }
-            }
-            if (slowStarted) {
-                drawPath(
-                    path = slowSmaPath,
-                    color = AccentCyan,
-                    style = Stroke(width = 2f)
-                )
-            }
-
-            // Draw Current Price dashed line and right indicator badge
-            val currentY = priceToY(currentPrice)
-            drawLine(
-                color = Color(0xFF2979FF),
-                start = Offset(0f, currentY),
-                end = Offset(chartWidth, currentY),
-                strokeWidth = 1.5f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 4f), 0f)
-            )
-
-            // Current price badge
-            val badgeHeight = 16.dp.toPx()
-            val badgeWidth = rightPadding - 4.dp.toPx()
-            drawRect(
-                color = Color(0xFF2979FF),
-                topLeft = Offset(chartWidth + 2.dp.toPx(), currentY - badgeHeight / 2f),
-                size = Size(badgeWidth, badgeHeight)
-            )
-            drawText(
-                textMeasurer = textMeasurer,
-                text = String.format("%.4f", currentPrice),
-                topLeft = Offset(chartWidth + 4.dp.toPx(), currentY - 6.dp.toPx()),
-                style = TextStyle(color = Color.White, fontSize = 9.sp)
-            )
+            val scale = ChartScale(window, currentPrice, plotWidth, size.height)
+            drawGrid(scale, measurer)
+            drawCandles(scale, window.candles)
+            drawAverage(scale, window.fast, AccentGold)
+            drawAverage(scale, window.slow, AccentCyan)
+            drawCurrentPrice(scale, currentPrice, measurer)
         }
     }
 }
-private fun abs(value: Float): Float = if (value < 0) -value else value
+
+private class ChartWindow(history: List<Candle>, fastPeriod: Int, slowPeriod: Int) {
+    val candles = history.takeLast(VISIBLE_CANDLES)
+
+    // A 50-period average needs closes to the left of the visible chart.
+    val fast = TechnicalIndicators.calculateSMA(history, fastPeriod).takeLast(VISIBLE_CANDLES)
+    val slow = TechnicalIndicators.calculateSMA(history, slowPeriod).takeLast(VISIBLE_CANDLES)
+
+    private val averages = (fast + slow).filterNotNull()
+    val low = minOf(candles.minOf { it.low }, averages.minOrNull() ?: Double.POSITIVE_INFINITY)
+    val high = maxOf(candles.maxOf { it.high }, averages.maxOrNull() ?: Double.NEGATIVE_INFINITY)
+}
+
+private class ChartScale(
+    window: ChartWindow,
+    price: Double,
+    val width: Float,
+    private val height: Float
+) {
+    private val low = minOf(window.low, price)
+    private val high = maxOf(window.high, price)
+    private val margin = (high - low).coerceAtLeast(0.0001) * 0.08
+    private val bottom = low - margin
+    private val range = high + margin - bottom
+    private val slotWidth = width / window.candles.size
+    val bodyWidth = (slotWidth * 0.65f).coerceIn(2f, 16f)
+
+    fun x(index: Int) = (index + 0.5f) * slotWidth
+    fun y(price: Double) = (height * (1 - (price - bottom) / range)).toFloat()
+    fun gridPrice(step: Int) = bottom + range * step / GRID_INTERVALS
+}
+
+private fun DrawScope.drawGrid(scale: ChartScale, measurer: TextMeasurer) {
+    for (step in 0..GRID_INTERVALS) {
+        val price = scale.gridPrice(step)
+        val y = scale.y(price)
+        drawLine(
+            color = Color(0x1FFFFFFF),
+            start = Offset(0f, y),
+            end = Offset(scale.width, y),
+            strokeWidth = 1f,
+            pathEffect = gridDash
+        )
+        drawText(
+            textMeasurer = measurer,
+            text = "%.4f".format(Locale.US, price),
+            topLeft = Offset(scale.width + 4.dp.toPx(), y - 7.dp.toPx()),
+            style = TextStyle(color = Color(0xFF78909C), fontSize = 9.sp)
+        )
+    }
+}
+
+private fun DrawScope.drawCandles(scale: ChartScale, candles: List<Candle>) {
+    candles.forEachIndexed { index, candle ->
+        val x = scale.x(index)
+        val open = scale.y(candle.open)
+        val close = scale.y(candle.close)
+        val color = if (candle.close >= candle.open) ProfitGreen else LossRed
+        drawLine(
+            color = color,
+            start = Offset(x, scale.y(candle.high)),
+            end = Offset(x, scale.y(candle.low)),
+            strokeWidth = 1.5f
+        )
+        drawRect(
+            color = color,
+            topLeft = Offset(x - scale.bodyWidth / 2, minOf(open, close)),
+            size = Size(scale.bodyWidth, abs(close - open).coerceAtLeast(2f))
+        )
+    }
+}
+
+private fun DrawScope.drawAverage(scale: ChartScale, values: List<Double?>, color: Color) {
+    val path = Path()
+    values.forEachIndexed { index, value ->
+        if (value == null) return@forEachIndexed
+        val x = scale.x(index)
+        val y = scale.y(value)
+        if (values.getOrNull(index - 1) == null) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(path, color, style = Stroke(width = 2f))
+}
+
+private fun DrawScope.drawCurrentPrice(scale: ChartScale, price: Double, measurer: TextMeasurer) {
+    val y = scale.y(price)
+    drawLine(
+        color = PrimaryBlue,
+        start = Offset(0f, y),
+        end = Offset(scale.width, y),
+        strokeWidth = 1.5f,
+        pathEffect = priceDash
+    )
+    drawRect(
+        color = PrimaryBlue,
+        topLeft = Offset(scale.width + 2.dp.toPx(), y - 8.dp.toPx()),
+        size = Size(size.width - scale.width - 4.dp.toPx(), 16.dp.toPx())
+    )
+    drawText(
+        textMeasurer = measurer,
+        text = "%.4f".format(Locale.US, price),
+        topLeft = Offset(scale.width + 4.dp.toPx(), y - 6.dp.toPx()),
+        style = TextStyle(color = Color.White, fontSize = 9.sp)
+    )
+}

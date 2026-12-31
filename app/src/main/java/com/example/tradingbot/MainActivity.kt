@@ -4,14 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,7 +25,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,11 +46,11 @@ import com.example.tradingbot.ui.theme.TextMuted
 import com.example.tradingbot.ui.theme.TextPrimary
 import com.example.tradingbot.ui.theme.TradingBotTheme
 
-enum class BotTab(val title: String, val icon: ImageVector, val tag: String) {
-    TERMINAL("Terminal", Icons.Default.Home, "tab_terminal"),
-    HISTORY("History", Icons.Default.List, "tab_history"),
-    BACKTEST("Backtest", Icons.Default.PlayArrow, "tab_backtest"),
-    SETTINGS("Settings", Icons.Default.Settings, "tab_settings")
+private enum class BotTab(val label: String, val title: String, val icon: ImageVector) {
+    TERMINAL("Terminal", "SHARON TRADING BOT", Icons.Default.Home),
+    HISTORY("History", "TRADE HISTORY", Icons.Default.List),
+    BACKTEST("Backtest", "STRATEGY BACKTEST", Icons.Default.PlayArrow),
+    SETTINGS("Settings", "BOT CONFIGURATION", Icons.Default.Settings)
 }
 
 class MainActivity : ComponentActivity() {
@@ -59,9 +58,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            TradingBotTheme {
-                MainAppScreen()
-            }
+            TradingBotTheme { MainAppScreen() }
         }
     }
 }
@@ -69,24 +66,13 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppScreen(viewModel: MainViewModel = viewModel()) {
-    var selectedTab by remember { mutableStateOf(BotTab.TERMINAL) }
+    var tab by rememberSaveable { mutableStateOf(BotTab.TERMINAL) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = when (selectedTab) {
-                            BotTab.TERMINAL -> "SHARON TRADING BOT"
-                            BotTab.HISTORY -> "TRADE HISTORY"
-                            BotTab.BACKTEST -> "STRATEGY BACKTEST"
-                            BotTab.SETTINGS -> "BOT CONFIGURATION"
-                        },
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.sp,
-                        color = TextPrimary
-                    )
+                    Text(tab.title, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = SurfaceDark,
@@ -94,55 +80,45 @@ fun MainAppScreen(viewModel: MainViewModel = viewModel()) {
                 )
             )
         },
-        bottomBar = {
-            NavigationBar(
-                containerColor = SurfaceDark,
-                contentColor = TextPrimary,
-                tonalElevation = 0.dp
-            ) {
-                BotTab.entries.forEach { tab ->
-                    val isSelected = tab == selectedTab
-                    NavigationBarItem(
-                        selected = isSelected,
-                        onClick = { selectedTab = tab },
-                        icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.title,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = tab.title,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = PrimaryBlue,
-                            unselectedIconColor = TextMuted,
-                            unselectedTextColor = TextMuted,
-                            indicatorColor = PrimaryBlue
-                        ),
-                        modifier = Modifier.testTag(tab.tag)
-                    )
-                }
+        bottomBar = { BotNavigation(tab) { tab = it } }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            when (tab) {
+                BotTab.TERMINAL -> TerminalScreen(viewModel)
+                BotTab.HISTORY -> HistoryScreen(viewModel)
+                BotTab.BACKTEST -> BacktestScreen(viewModel)
+                BotTab.SETTINGS -> SettingsScreen(viewModel)
             }
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (selectedTab) {
-                BotTab.TERMINAL -> TerminalScreen(viewModel = viewModel)
-                BotTab.HISTORY -> HistoryScreen(viewModel = viewModel)
-                BotTab.BACKTEST -> BacktestScreen(viewModel = viewModel)
-                BotTab.SETTINGS -> SettingsScreen(viewModel = viewModel)
-            }
+    }
+}
+
+@Composable
+private fun BotNavigation(current: BotTab, onSelect: (BotTab) -> Unit) {
+    val colors = NavigationBarItemDefaults.colors(
+        selectedIconColor = Color.White,
+        selectedTextColor = PrimaryBlue,
+        unselectedIconColor = TextMuted,
+        unselectedTextColor = TextMuted,
+        indicatorColor = PrimaryBlue
+    )
+    NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
+        BotTab.entries.forEach { tab ->
+            val selected = tab == current
+            NavigationBarItem(
+                modifier = Modifier.testTag("tab_${tab.name.lowercase()}"),
+                selected = selected,
+                onClick = { onSelect(tab) },
+                icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                label = {
+                    Text(
+                        tab.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                    )
+                },
+                colors = colors
+            )
         }
     }
 }

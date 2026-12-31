@@ -7,377 +7,231 @@ import com.example.tradingbot.model.StrategyType
 import kotlin.math.abs
 
 object TechnicalIndicators {
+    private const val MIN_SIGNAL_CANDLES = 10
+    private const val SAR_STEP = 0.02
+    private const val SAR_LIMIT = 0.20
 
-    /**
-     * Calculates Simple Moving Average (SMA) for close prices.
-     */
+    // Keep one value per candle. A null means the window isn't full yet.
     fun calculateSMA(candles: List<Candle>, period: Int): List<Double?> {
-        if (candles.size < period) return List(candles.size) { null }
-        val result = ArrayList<Double?>(candles.size)
-        var runningSum = 0.0
-
-        for (i in candles.indices) {
-            runningSum += candles[i].close
-            if (i >= period) {
-                runningSum -= candles[i - period].close
-            }
-            if (i >= period - 1) {
-                result.add(runningSum / period)
-            } else {
-                result.add(null)
-            }
+        require(period > 0)
+        var sum = 0.0
+        return candles.mapIndexed { index, candle ->
+            sum += candle.close
+            if (index >= period) sum -= candles[index - period].close
+            if (index + 1 >= period) sum / period else null
         }
-        return result
     }
 
-    /**
-     * Calculates Exponential Moving Average (EMA).
-     */
-    fun calculateEMA(candles: List<Candle>, period: Int): List<Double?> {
-        if (candles.size < period) return List(candles.size) { null }
-        val result = ArrayList<Double?>(candles.size)
-        val multiplier = 2.0 / (period + 1)
-        var ema: Double? = null
+    fun calculateEMA(candles: List<Candle>, period: Int): List<Double?> =
+        ema(candles.map { it.close }, period)
 
-        var initialSum = 0.0
-        for (i in candles.indices) {
-            if (i < period - 1) {
-                initialSum += candles[i].close
-                result.add(null)
-            } else if (i == period - 1) {
-                initialSum += candles[i].close
-                val initialSma = initialSum / period
-                ema = initialSma
-                result.add(initialSma)
+    private fun ema(values: List<Double?>, period: Int): List<Double?> {
+        require(period > 0)
+        val weight = 2.0 / (period + 1)
+        var count = 0
+        var average = 0.0
+        return values.map { price ->
+            // MACD includes leading nulls. Seed the EMA with the first complete window.
+            if (price == null) return@map null
+            if (count < period) {
+                average += price
+                count++
+                if (count < period) return@map null
+                average /= period
             } else {
-                ema = (candles[i].close - ema!!) * multiplier + ema
-                result.add(ema)
+                average += (price - average) * weight
             }
+            average
         }
-        return result
     }
 
-    /**
-     * Awesome Oscillator (AO) = SMA(Median, 5) - SMA(Median, 34)
-     */
     fun calculateAwesomeOscillator(candles: List<Candle>): List<Double?> {
-        if (candles.size < 34) return List(candles.size) { null }
-        val medians = candles.map { (it.high + it.low) / 2.0 }
-        val result = ArrayList<Double?>(candles.size)
-
-        for (i in candles.indices) {
-            if (i >= 33) {
-                val sma5 = medians.subList(i - 4, i + 1).average()
-                val sma34 = medians.subList(i - 33, i + 1).average()
-                result.add(sma5 - sma34)
-            } else {
-                result.add(null)
-            }
+        val midpoints = candles.map { (it.high + it.low) / 2.0 }
+        return List(candles.size) { index ->
+            val end = index + 1
+            if (end < 34) return@List null
+            midpoints.subList(end - 5, end).average() - midpoints.subList(end - 34, end).average()
         }
-        return result
     }
 
-    /**
-     * Commodity Channel Index (CCI) with lookback period (default 20).
-     */
     fun calculateCCI(candles: List<Candle>, period: Int = 20): List<Double?> {
-        if (candles.size < period) return List(candles.size) { null }
-        val typicalPrices = candles.map { (it.high + it.low + it.close) / 3.0 }
-        val result = ArrayList<Double?>(candles.size)
-
-        for (i in candles.indices) {
-            if (i >= period - 1) {
-                val tpWindow = typicalPrices.subList(i - period + 1, i + 1)
-                val smaTp = tpWindow.average()
-                val meanDeviation = tpWindow.map { abs(it - smaTp) }.average()
-                if (meanDeviation == 0.0) {
-                    result.add(0.0)
-                } else {
-                    result.add((typicalPrices[i] - smaTp) / (0.015 * meanDeviation))
-                }
-            } else {
-                result.add(null)
-            }
+        require(period > 0)
+        val prices = candles.map { (it.high + it.low + it.close) / 3.0 }
+        return prices.mapIndexed { index, price ->
+            val end = index + 1
+            if (end < period) return@mapIndexed null
+            val window = prices.subList(end - period, end)
+            val average = window.average()
+            val deviation = window.sumOf { abs(it - average) } / period
+            if (deviation == 0.0) 0.0 else (price - average) / (0.015 * deviation)
         }
-        return result
     }
 
-    /**
-     * Moving Average Convergence Divergence (MACD).
-     * Returns Triple(macdLine, signalLine, histogram).
-     */
+    /** MACD line, signal line and histogram, all indexed by candle. */
     fun calculateMACD(
         candles: List<Candle>,
         fastPeriod: Int = 12,
         slowPeriod: Int = 26,
         signalPeriod: Int = 9
     ): Triple<List<Double?>, List<Double?>, List<Double?>> {
-        val fastEma = calculateEMA(candles, fastPeriod)
-        val slowEma = calculateEMA(candles, slowPeriod)
-
-        val macdLine = ArrayList<Double?>(candles.size)
-        for (i in candles.indices) {
-            val f = fastEma[i]
-            val s = slowEma[i]
-            if (f != null && s != null) {
-                macdLine.add(f - s)
-            } else {
-                macdLine.add(null)
-            }
-        }
-
-        // Signal line is EMA of valid MACD values
-        val signalLine = ArrayList<Double?>(candles.size)
-        val histogram = ArrayList<Double?>(candles.size)
-        val validMacdIndices = macdLine.mapIndexedNotNull { index, v -> if (v != null) Pair(index, v) else null }
-
-        if (validMacdIndices.size >= signalPeriod) {
-            val multiplier = 2.0 / (signalPeriod + 1)
-            var currentSig: Double? = null
-            var initSum = 0.0
-
-            val lookupSignal = HashMap<Int, Double>()
-
-            for (k in validMacdIndices.indices) {
-                val (origIdx, macdVal) = validMacdIndices[k]
-                if (k < signalPeriod - 1) {
-                    initSum += macdVal
-                } else if (k == signalPeriod - 1) {
-                    initSum += macdVal
-                    currentSig = initSum / signalPeriod
-                    lookupSignal[origIdx] = currentSig
-                } else {
-                    currentSig = (macdVal - currentSig!!) * multiplier + currentSig
-                    lookupSignal[origIdx] = currentSig
-                }
-            }
-
-            for (i in candles.indices) {
-                val sig = lookupSignal[i]
-                val mac = macdLine[i]
-                signalLine.add(sig)
-                if (mac != null && sig != null) {
-                    histogram.add(mac - sig)
-                } else {
-                    histogram.add(null)
-                }
-            }
-        } else {
-            repeat(candles.size) {
-                signalLine.add(null)
-                histogram.add(null)
-            }
-        }
-
-        return Triple(macdLine, signalLine, histogram)
+        val prices = candles.map { it.close }
+        val line = difference(ema(prices, fastPeriod), ema(prices, slowPeriod))
+        val signal = ema(line, signalPeriod)
+        return Triple(line, signal, difference(line, signal))
     }
 
-    /**
-     * Parabolic SAR calculation.
-     */
+    private fun difference(left: List<Double?>, right: List<Double?>) =
+        left.zip(right) { a, b -> if (a == null || b == null) null else a - b }
+
     fun calculateParabolicSAR(candles: List<Candle>): Pair<List<Double?>, List<Boolean>> {
-        val n = candles.size
-        if (n < 2) return Pair(List(n) { null }, List(n) { false })
+        val values = MutableList<Double?>(candles.size) { null }
+        val reversals = MutableList(candles.size) { false }
+        if (candles.size < 2) return values to reversals
 
-        val sarValues = ArrayList<Double?>(n)
-        val reversals = ArrayList<Boolean>(n)
+        val first = candles.first()
+        var rising = candles[1].close >= first.close
+        var extreme = if (rising) first.high else first.low
+        var sar = if (rising) first.low else first.high
+        var acceleration = SAR_STEP
+        values[0] = sar
 
-        var isRising = candles[1].close >= candles[0].close
-        var ep = if (isRising) candles[0].high else candles[0].low
-        var sar = if (isRising) candles[0].low else candles[0].high
-        var af = 0.02
-        val afStep = 0.02
-        val afMax = 0.20
+        for (index in 1 until candles.size) {
+            val current = candles[index]
+            val previous = candles[index - 1]
+            val prior = candles.getOrNull(index - 2) ?: previous
+            val projected = sar + acceleration * (extreme - sar)
 
-        sarValues.add(sar)
-        reversals.add(false)
-
-        for (i in 1 until n) {
-            var isReversal = false
-            val prevSar = sar
-
-            if (isRising) {
-                sar = prevSar + af * (ep - prevSar)
-                if (i >= 2) sar = minOf(sar, candles[i - 1].low, candles[i - 2].low)
-                else sar = minOf(sar, candles[i - 1].low)
-
-                if (candles[i].low < sar) {
-                    isRising = false
-                    isReversal = true
-                    sar = ep
-                    ep = candles[i].low
-                    af = 0.02
-                } else {
-                    if (candles[i].high > ep) {
-                        ep = candles[i].high
-                        af = minOf(af + afStep, afMax)
-                    }
-                }
+            // The stop stays outside the previous two candles until a reversal.
+            sar = if (rising) {
+                minOf(projected, previous.low, prior.low)
             } else {
-                sar = prevSar - af * (prevSar - ep)
-                if (i >= 2) sar = maxOf(sar, candles[i - 1].high, candles[i - 2].high)
-                else sar = maxOf(sar, candles[i - 1].high)
-
-                if (candles[i].high > sar) {
-                    isRising = true
-                    isReversal = true
-                    sar = ep
-                    ep = candles[i].high
-                    af = 0.02
-                } else {
-                    if (candles[i].low < ep) {
-                        ep = candles[i].low
-                        af = minOf(af + afStep, afMax)
-                    }
-                }
+                maxOf(projected, previous.high, prior.high)
             }
 
-            sarValues.add(sar)
-            reversals.add(isReversal)
+            val reversed = if (rising) current.low < sar else current.high > sar
+            val newExtreme = if (rising) current.high > extreme else current.low < extreme
+            if (reversed) {
+                rising = !rising
+                sar = extreme
+                extreme = if (rising) current.high else current.low
+                acceleration = SAR_STEP
+            } else if (newExtreme) {
+                extreme = if (rising) current.high else current.low
+                acceleration = minOf(acceleration + SAR_STEP, SAR_LIMIT)
+            }
+            values[index] = sar
+            reversals[index] = reversed
         }
-
-        return Pair(sarValues, reversals)
+        return values to reversals
     }
 
-    /**
-     * Compute current indicator snapshots and machine learning / strategy evaluation.
-     */
     fun computeIndicators(
         candles: List<Candle>,
         fastPeriod: Int = 3,
-        slowPeriod: Int = 8,
-        mlThreshold: Float = 0.60f
+        slowPeriod: Int = 8
     ): IndicatorValues {
-        if (candles.size < 10) return IndicatorValues()
-
-        val fastSmaList = calculateSMA(candles, fastPeriod)
-        val slowSmaList = calculateSMA(candles, slowPeriod)
-        val aoList = calculateAwesomeOscillator(candles)
-        val cciList = calculateCCI(candles, 20)
-        val (macdLine, macdSig, _) = calculateMACD(candles)
-        val (sarList, reversals) = calculateParabolicSAR(candles)
-
-        val lastIdx = candles.size - 1
-        val fastSma = fastSmaList[lastIdx]
-        val slowSma = slowSmaList[lastIdx]
-        val ao = aoList[lastIdx]
-        val cci = cciList[lastIdx]
-        val macd = macdLine[lastIdx]
-        val macdSignal = macdSig[lastIdx]
-        val psar = sarList[lastIdx]
-
-        // ML Feature extraction matching po_bot_ml.py:
-        // row.append(1 if awesome_oscillator >= 0 else 0)
-        // row.append(1 if psar is reversal else 0)
-        // row.append(1 if cci <= 0 else 0)
-        // row.append(1 if macd >= macdSignal else 0)
-        var callScore = 0.0f
-        var putScore = 0.0f
-
-        if (ao != null) {
-            if (ao >= 0) callScore += 0.25f else putScore += 0.25f
-        }
-        if (reversals.isNotEmpty()) {
-            val rev = reversals[lastIdx]
-            val lastClose = candles[lastIdx].close
-            val prevClose = candles[lastIdx - 1].close
-            if (rev && lastClose > prevClose) callScore += 0.25f
-            else if (rev && lastClose < prevClose) putScore += 0.25f
-            else {
-                if (lastClose > prevClose) callScore += 0.15f else putScore += 0.15f
-            }
-        }
-        if (cci != null) {
-            if (cci > 0) callScore += 0.25f else putScore += 0.25f
-        }
-        if (macd != null && macdSignal != null) {
-            if (macd >= macdSignal) callScore += 0.25f else putScore += 0.25f
-        }
-
-        val total = callScore + putScore
-        val mlCallProb = if (total > 0f) callScore / total else 0.50f
-        val mlPutProb = if (total > 0f) putScore / total else 0.50f
-
-        return IndicatorValues(
-            fastSma = fastSma,
-            slowSma = slowSma,
-            awesomeOscillator = ao,
-            cci = cci,
-            macd = macd,
-            macdSignal = macdSignal,
-            psar = psar,
-            mlCallProbability = mlCallProb,
-            mlPutProbability = mlPutProb
+        if (candles.size < MIN_SIGNAL_CANDLES) return IndicatorValues()
+        val latest = Ensemble(candles).at(candles.lastIndex)
+        return latest.copy(
+            fastSma = calculateSMA(candles, fastPeriod).last(),
+            slowSma = calculateSMA(candles, slowPeriod).last()
         )
     }
 
-    /**
-     * Evaluates trade signal according to selected strategy.
-     */
     fun evaluateSignal(
         strategy: StrategyType,
         candles: List<Candle>,
         fastPeriod: Int = 3,
         slowPeriod: Int = 8,
         mlThreshold: Float = 0.60f
-    ): SignalType? {
-        if (candles.size < 10) return null
-        val lastIdx = candles.size - 1
+    ): SignalType? = signals(strategy, candles, fastPeriod, slowPeriod, mlThreshold).lastOrNull()
+
+    // A backtest and a live decision use the same rules. Each signal only depends
+    // on values through its own index, even when the entire CSV is available.
+    internal fun signals(
+        strategy: StrategyType,
+        candles: List<Candle>,
+        fastPeriod: Int,
+        slowPeriod: Int,
+        mlThreshold: Float = 0.60f
+    ): List<SignalType?> {
+        if (candles.size < MIN_SIGNAL_CANDLES) return List(candles.size) { null }
 
         return when (strategy) {
+            StrategyType.PRICE_ACTION_TREND -> candles.indices.map { momentum(candles, it) }
             StrategyType.SMA_CROSSOVER -> {
-                // Matching po_bot_indicators.py and test_on_historical_data.py:
-                val fastSma = calculateSMA(candles, fastPeriod)
-                val slowSma = calculateSMA(candles, slowPeriod)
-
-                val prevFast = fastSma.getOrNull(lastIdx - 1) ?: return null
-                val prevSlow = slowSma.getOrNull(lastIdx - 1) ?: return null
-                val currFast = fastSma.getOrNull(lastIdx) ?: return null
-                val currSlow = slowSma.getOrNull(lastIdx) ?: return null
-
-                val c0 = candles[lastIdx].close
-                val c1 = candles[lastIdx - 1].close
-                val c2 = candles[lastIdx - 2].close
-
-                // Bearish crossover: fast was above slow, now below slow AND 3 decreasing candles
-                if (prevFast > prevSlow && currFast < currSlow && c0 < c1 && c1 < c2) {
-                    SignalType.PUT
+                val fast = calculateSMA(candles, fastPeriod)
+                val slow = calculateSMA(candles, slowPeriod)
+                candles.indices.map { index ->
+                    val direction = momentum(candles, index) ?: return@map null
+                    val previousFast = fast[index - 1] ?: return@map null
+                    val previousSlow = slow[index - 1] ?: return@map null
+                    val currentFast = fast[index] ?: return@map null
+                    val currentSlow = slow[index] ?: return@map null
+                    val crossed = when (direction) {
+                        SignalType.CALL -> previousFast < previousSlow && currentFast > currentSlow
+                        SignalType.PUT -> previousFast > previousSlow && currentFast < currentSlow
+                    }
+                    if (crossed) direction else null
                 }
-                // Bullish crossover: fast was below slow, now above slow AND 3 increasing candles
-                else if (prevFast < prevSlow && currFast > currSlow && c0 > c1 && c1 > c2) {
-                    SignalType.CALL
-                } else null
             }
-
-            StrategyType.PRICE_ACTION_TREND -> {
-                // Matching po_bot.py price action check:
-                // put: stack[-1] < stack[-1 - PERIOD] < stack[-1 - PERIOD * 2]
-                // call: stack[-1] > stack[-1 - PERIOD] > stack[-1 - PERIOD * 2]
-                val c0 = candles[lastIdx].close
-                val c1 = candles[lastIdx - 1].close
-                val c2 = candles[lastIdx - 2].close
-
-                val fastSma = calculateSMA(candles, fastPeriod).getOrNull(lastIdx)
-                val slowSma = calculateSMA(candles, slowPeriod).getOrNull(lastIdx)
-
-                if (c0 < c1 && c1 < c2) {
-                    if (fastSma != null && slowSma != null && fastSma <= slowSma) SignalType.PUT
-                    else SignalType.PUT
-                } else if (c0 > c1 && c1 > c2) {
-                    if (fastSma != null && slowSma != null && fastSma >= slowSma) SignalType.CALL
-                    else SignalType.CALL
-                } else null
-            }
-
             StrategyType.ML_ENSEMBLE -> {
-                // Matching po_bot_ml.py:
-                val indicators = computeIndicators(candles, fastPeriod, slowPeriod, mlThreshold)
-                if (indicators.mlPutProbability >= mlThreshold) {
-                    SignalType.PUT
-                } else if (indicators.mlCallProbability >= mlThreshold) {
-                    SignalType.CALL
-                } else null
+                val ensemble = Ensemble(candles)
+                candles.indices.map { index ->
+                    if (index + 1 < MIN_SIGNAL_CANDLES) null else ensemble.at(index).ensembleSignal(mlThreshold)
+                }
             }
+        }
+    }
+
+    private fun momentum(candles: List<Candle>, index: Int): SignalType? {
+        if (index + 1 < MIN_SIGNAL_CANDLES) return null
+        val first = candles[index - 2].close
+        val middle = candles[index - 1].close
+        val last = candles[index].close
+        return when {
+            first < middle && middle < last -> SignalType.CALL
+            first > middle && middle > last -> SignalType.PUT
+            else -> null
+        }
+    }
+
+    private class Ensemble(private val candles: List<Candle>) {
+        private val oscillator = calculateAwesomeOscillator(candles)
+        private val cci = calculateCCI(candles)
+        private val macd = calculateMACD(candles)
+        private val sar = calculateParabolicSAR(candles)
+
+        fun at(index: Int): IndicatorValues {
+            val ao = oscillator[index]
+            val channel = cci[index]
+            val line = macd.first[index]
+            val signal = macd.second[index]
+            val previous = candles[index - 1].close
+            val close = candles[index].close
+            val reversal = sar.second[index] && close != previous
+
+            var call = 0f
+            var put = 0f
+            fun vote(up: Boolean, weight: Float = 0.25f) {
+                if (up) call += weight else put += weight
+            }
+
+            if (ao != null) vote(ao >= 0)
+            vote(close > previous, if (reversal) 0.25f else 0.15f)
+            if (channel != null) vote(channel > 0)
+            if (line != null && signal != null) vote(line >= signal)
+
+            val total = call + put
+            return IndicatorValues(
+                awesomeOscillator = ao,
+                cci = channel,
+                macd = line,
+                macdSignal = signal,
+                psar = sar.first[index],
+                mlCallProbability = call / total,
+                mlPutProbability = put / total
+            )
         }
     }
 }

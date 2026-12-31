@@ -4,88 +4,57 @@ import android.content.Context
 import com.example.tradingbot.indicators.TechnicalIndicators
 import com.example.tradingbot.model.BacktestSummary
 import com.example.tradingbot.model.Candle
-import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
+import com.example.tradingbot.model.TradeStatus
 import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.IOException
 
 object BacktestEngine {
+    const val MIN_CANDLES = 40
+    private const val FIRST_ENTRY = 35
+    private const val DATA_DIRECTORY = "data_1m"
 
-    /**
-     * Lists all CSV files in assets/data_1m
-     */
-    fun getAvailableDatasets(context: Context): List<String> {
-        return try {
-            val files = context.assets.list("data_1m") ?: emptyArray()
-            files.filter { it.endsWith(".csv") }.sorted()
-        } catch (e: Exception) {
-            emptyList()
-        }
+    fun getAvailableDatasets(context: Context): List<String> = try {
+        context.assets.list(DATA_DIRECTORY).orEmpty().filter { it.endsWith(".csv") }.sorted()
+    } catch (_: IOException) {
+        emptyList()
     }
 
-    /**
-     * Parses candles from a given asset CSV file.
-     */
-    fun loadCandlesFromAsset(context: Context, fileName: String): List<Candle> {
-        val candles = mutableListOf<Candle>()
-        try {
-            val inputStream = context.assets.open("data_1m/$fileName")
-            val reader = BufferedReader(InputStreamReader(inputStream))
-            var headerLine = reader.readLine() ?: return emptyList()
-
-            val headers = headerLine.split(",").map { it.trim().lowercase() }
-            var tsIdx = headers.indexOf("timestamp")
-            var openIdx = headers.indexOf("open")
-            var highIdx = headers.indexOf("high")
-            var lowIdx = headers.indexOf("low")
-            var closeIdx = headers.indexOf("close")
-
-            // Default index fallback if header isn't standard
-            if (tsIdx == -1) tsIdx = 1
-            if (openIdx == -1) openIdx = 2
-            if (closeIdx == -1) closeIdx = 3
-            if (highIdx == -1) highIdx = 4
-            if (lowIdx == -1) lowIdx = 5
-
-            var line: String? = reader.readLine()
-            while (line != null) {
-                if (line.isNotBlank()) {
-                    val parts = line.split(",").map { it.trim() }
-                    try {
-                        val tsStr = parts.getOrNull(tsIdx) ?: ""
-                        val ts = (tsStr.toDoubleOrNull() ?: 0.0).toLong()
-
-                        val open = parts.getOrNull(openIdx)?.toDoubleOrNull() ?: 0.0
-                        val high = parts.getOrNull(highIdx)?.toDoubleOrNull() ?: open
-                        val low = parts.getOrNull(lowIdx)?.toDoubleOrNull() ?: open
-                        val close = parts.getOrNull(closeIdx)?.toDoubleOrNull() ?: open
-
-                        if (ts > 0 && open > 0.0) {
-                            candles.add(
-                                Candle(
-                                    timestamp = ts,
-                                    open = open,
-                                    high = maxOf(high, open, close),
-                                    low = minOf(low, open, close),
-                                    close = close
-                                )
-                            )
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-                line = reader.readLine()
-            }
-            reader.close()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return candles.sortedBy { it.timestamp }
+    fun loadCandlesFromAsset(context: Context, fileName: String): List<Candle> = try {
+        context.assets.open("$DATA_DIRECTORY/$fileName").bufferedReader().use(::readCandles)
+    } catch (_: IOException) {
+        emptyList()
     }
 
-    /**
-     * Runs backtest against loaded candles with chosen strategy and parameters.
-     */
+    internal fun readCandles(reader: BufferedReader): List<Candle> {
+        val header = reader.readLine() ?: return emptyList()
+        val columns = header.split(',').map { it.trim().lowercase() }
+
+        // Older exports have an unnamed row index and put close before high and low.
+        fun column(name: String, fallback: Int) = columns.indexOf(name).takeIf { it >= 0 } ?: fallback
+        val timestamp = column("timestamp", 1)
+        val open = column("open", 2)
+        val close = column("close", 3)
+        val high = column("high", 4)
+        val low = column("low", 5)
+
+        return reader.lineSequence().mapNotNull { row ->
+            val fields = row.split(',')
+            fun number(index: Int) = fields.getOrNull(index)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val time = number(timestamp)?.toLong() ?: return@mapNotNull null
+            val start = number(open) ?: return@mapNotNull null
+            if (time <= 0 || start <= 0.0) return@mapNotNull null
+            val end = number(close) ?: start
+            Candle(
+                timestamp = time,
+                open = start,
+                high = maxOf(number(high) ?: start, start, end),
+                low = minOf(number(low) ?: start, start, end),
+                close = end
+            )
+        }.sortedBy { it.timestamp }.toList()
+    }
+
     fun runBacktest(
         fileName: String,
         candles: List<Candle>,
@@ -99,140 +68,53 @@ object BacktestEngine {
         martingaleMultiplier: Double = 2.0,
         initialDeposit: Double = 1000.0
     ): BacktestSummary {
-        if (candles.size < 40) {
-            return BacktestSummary(
-                fileName = fileName,
-                symbol = extractSymbol(fileName),
-                totalOrders = 0,
-                wins = 0,
-                draws = 0,
-                loses = 0,
-                winRate = 0.0,
-                netProfit = 0.0,
-                simulatedBalance = initialDeposit
-            )
-        }
-
-        var orders = 0
+        require(expirationCandles > 0)
+        var balance = initialDeposit
+        var stake = baseStake
         var wins = 0
         var draws = 0
-        var loses = 0
+        var losses = 0
 
-        var currentStake = baseStake
-        var balance = initialDeposit
+        if (candles.size >= MIN_CANDLES) {
+            val signals = TechnicalIndicators.signals(strategy, candles, fastPeriod, slowPeriod)
+            for (index in FIRST_ENTRY until candles.size - expirationCandles) {
+                if (!stake.isFinite() || stake <= 0 || !balance.isFinite() || stake > balance) break
 
-        val fastSmaList = TechnicalIndicators.calculateSMA(candles, fastPeriod)
-        val slowSmaList = TechnicalIndicators.calculateSMA(candles, slowPeriod)
+                val signal = signals[index] ?: continue
+                val outcome = signal.outcome(candles[index].close, candles[index + expirationCandles].close)
+                balance += outcome.profitLoss(stake, payoutRate)
 
-        // Iterate through candles up to len - expirationCandles
-        for (i in 35 until (candles.size - expirationCandles)) {
-            // Never simulate an order the remaining bankroll cannot cover.
-            if (!currentStake.isFinite() || currentStake <= 0.0 ||
-                !balance.isFinite() || currentStake > balance) {
-                break
-            }
-
-            val subCandles = candles.subList(0, i + 1)
-            var signal: SignalType? = null
-
-            when (strategy) {
-                StrategyType.SMA_CROSSOVER -> {
-                    val prevFast = fastSmaList[i - 1]
-                    val prevSlow = slowSmaList[i - 1]
-                    val currFast = fastSmaList[i]
-                    val currSlow = slowSmaList[i]
-
-                    if (prevFast != null && prevSlow != null && currFast != null && currSlow != null) {
-                        val c0 = candles[i].close
-                        val c1 = candles[i - 1].close
-                        val c2 = candles[i - 2].close
-
-                        // Bearish crossover: prevFast > prevSlow && currFast < currSlow AND 3 decreasing candles
-                        if (prevFast > prevSlow && currFast < currSlow && c0 < c1 && c1 < c2) {
-                            signal = SignalType.PUT
-                        }
-                        // Bullish crossover: prevFast < prevSlow && currFast > currSlow AND 3 increasing candles
-                        else if (prevFast < prevSlow && currFast > currSlow && c0 > c1 && c1 > c2) {
-                            signal = SignalType.CALL
+                when (outcome) {
+                    TradeStatus.WON -> {
+                        wins++
+                        stake = baseStake
+                    }
+                    TradeStatus.DRAW -> draws++
+                    TradeStatus.LOST -> {
+                        losses++
+                        if (useMartingale) {
+                            val next = stake * martingaleMultiplier
+                            // Backtests cap the next stake at half the remaining balance.
+                            stake = if (next > balance / 2) baseStake else next
                         }
                     }
-                }
-
-                StrategyType.PRICE_ACTION_TREND -> {
-                    signal = TechnicalIndicators.evaluateSignal(
-                        strategy = StrategyType.PRICE_ACTION_TREND,
-                        candles = subCandles,
-                        fastPeriod = fastPeriod,
-                        slowPeriod = slowPeriod
-                    )
-                }
-
-                StrategyType.ML_ENSEMBLE -> {
-                    signal = TechnicalIndicators.evaluateSignal(
-                        strategy = StrategyType.ML_ENSEMBLE,
-                        candles = subCandles,
-                        fastPeriod = fastPeriod,
-                        slowPeriod = slowPeriod,
-                        mlThreshold = 0.60f
-                    )
-                }
-            }
-
-            if (signal != null) {
-                orders++
-                val entryPrice = candles[i].close
-                val expiryPrice = candles[i + expirationCandles].close
-
-                val isWin = when (signal) {
-                    SignalType.CALL -> expiryPrice > entryPrice
-                    SignalType.PUT -> expiryPrice < entryPrice
-                }
-                val isDraw = expiryPrice == entryPrice
-
-                if (isWin) {
-                    wins++
-                    val profit = currentStake * payoutRate
-                    balance += profit
-                    if (useMartingale) {
-                        currentStake = baseStake // Reset to base stake on win
-                    }
-                } else if (isDraw) {
-                    draws++
-                    // Stake returned, no profit/loss
-                } else {
-                    loses++
-                    balance -= currentStake
-                    if (useMartingale) {
-                        currentStake *= martingaleMultiplier // Step up on loss
-                        if (currentStake > balance * 0.5) {
-                            currentStake = baseStake // Reset if stake exceeds 50% bankroll
-                        }
-                    }
+                    TradeStatus.ACTIVE -> error("A backtest order must have an expiry price")
                 }
             }
         }
 
-        val winRate = if (orders > 0) (wins.toDouble() / orders.toDouble()) * 100.0 else 0.0
-        val netProfit = balance - initialDeposit
-
+        val orders = wins + draws + losses
+        val code = fileName.substringBefore('_')
         return BacktestSummary(
             fileName = fileName,
-            symbol = extractSymbol(fileName),
+            symbol = if (code.endsWith("OTC")) code.removeSuffix("OTC") + " (OTC)" else code,
             totalOrders = orders,
             wins = wins,
             draws = draws,
-            loses = loses,
-            winRate = winRate,
-            netProfit = netProfit,
+            losses = losses,
+            winRate = if (orders == 0) 0.0 else wins.toDouble() / orders * 100,
+            netProfit = balance - initialDeposit,
             simulatedBalance = balance
         )
-    }
-
-    private fun extractSymbol(fileName: String): String {
-        val base = fileName.substringBefore("_")
-        return when {
-            base.endsWith("OTC") -> base.removeSuffix("OTC") + " (OTC)"
-            else -> base
-        }
     }
 }

@@ -9,155 +9,128 @@ import com.example.tradingbot.engine.LiveTradingEngine
 import com.example.tradingbot.model.BacktestSummary
 import com.example.tradingbot.model.BotConfig
 import com.example.tradingbot.model.MarketSymbol
-import com.example.tradingbot.model.MarketSymbols
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-
     private val repository = TradingRepository(application)
-    private val liveEngine = LiveTradingEngine(application, repository, viewModelScope)
-
-    // State flows from engine and repository
-    val candles = liveEngine.candles
-    val currentPrice = liveEngine.currentPrice
-    val activeTrades = liveEngine.activeTrades
-    val isBotRunning = liveEngine.isBotRunning
-    val currentStake = liveEngine.currentStake
-    val martingaleStep = liveEngine.martingaleStep
-    val indicatorValues = liveEngine.indicatorValues
-    val botLogs = liveEngine.botLogs
-    val simulationSpeed = liveEngine.simulationSpeed
+    private val terminal = LiveTradingEngine(application, repository, viewModelScope)
 
     val balance = repository.balance
     val trades = repository.trades
     val botConfig = repository.botConfig
 
-    // Backtest states
+    val candles = terminal.candles
+    val currentPrice = terminal.currentPrice
+    val activeTrades = terminal.activeTrades
+    val isBotRunning = terminal.isBotRunning
+    val currentStake = terminal.currentStake
+    val martingaleStep = terminal.martingaleStep
+    val indicatorValues = terminal.indicatorValues
+    val botLogs = terminal.botLogs
+    val simulationSpeed = terminal.simulationSpeed
+
     private val _availableDatasets = MutableStateFlow<List<String>>(emptyList())
-    val availableDatasets: StateFlow<List<String>> = _availableDatasets.asStateFlow()
-
     private val _selectedDataset = MutableStateFlow("")
-    val selectedDataset: StateFlow<String> = _selectedDataset.asStateFlow()
-
     private val _backtestResult = MutableStateFlow<BacktestSummary?>(null)
-    val backtestResult: StateFlow<BacktestSummary?> = _backtestResult.asStateFlow()
-
-    private val _isBacktesting = MutableStateFlow(false)
-    val isBacktesting: StateFlow<Boolean> = _isBacktesting.asStateFlow()
-
     private val _batchBacktestResults = MutableStateFlow<List<BacktestSummary>>(emptyList())
-    val batchBacktestResults: StateFlow<List<BacktestSummary>> = _batchBacktestResults.asStateFlow()
+    private val _isBacktesting = MutableStateFlow(false)
+
+    val availableDatasets = _availableDatasets.asStateFlow()
+    val selectedDataset = _selectedDataset.asStateFlow()
+    val backtestResult = _backtestResult.asStateFlow()
+    val batchBacktestResults = _batchBacktestResults.asStateFlow()
+    val isBacktesting = _isBacktesting.asStateFlow()
 
     init {
-        loadAvailableDatasets()
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.loadHistory()
+            val files = BacktestEngine.getAvailableDatasets(application)
+            _selectedDataset.value = files.firstOrNull().orEmpty()
+            _availableDatasets.value = files
+        }
     }
 
-    private fun loadAvailableDatasets() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val datasets = BacktestEngine.getAvailableDatasets(getApplication())
-            _availableDatasets.value = datasets
-            if (datasets.isNotEmpty()) {
-                _selectedDataset.value = datasets.first()
-            }
+    fun startBot() = terminal.startBot()
+    fun stopBot() = terminal.stopBot()
+    fun setSimulationSpeed(speed: Int) = terminal.setSimulationSpeed(speed)
+    fun executeManualTrade(signal: SignalType) = terminal.executeManualTrade(signal)
+    fun resetMartingale() = terminal.resetMartingale()
+    fun updateConfig(config: BotConfig) = repository.updateConfig(config)
+
+    fun setSymbol(symbol: MarketSymbol) {
+        if (terminal.setSymbol(symbol)) {
+            updateConfig(botConfig.value.copy(selectedSymbol = symbol.code))
         }
+    }
+
+    fun clearTradeHistory() {
+        viewModelScope.launch(Dispatchers.IO) { repository.clearHistory() }
+    }
+
+    fun resetBalance(amount: Double) {
+        repository.resetBalance(amount)
+        terminal.resetMartingale()
     }
 
     fun setSelectedDataset(fileName: String) {
         _selectedDataset.value = fileName
     }
 
-    fun startBot() = liveEngine.startBot()
-    fun stopBot() = liveEngine.stopBot()
-    fun setSimulationSpeed(speed: Int) = liveEngine.setSimulationSpeed(speed)
-    fun setSymbol(symbol: MarketSymbol) = liveEngine.setSymbol(symbol)
-    fun executeManualTrade(signal: SignalType) = liveEngine.executeManualTrade(signal)
-    fun resetMartingale() = liveEngine.resetMartingale()
-
-    fun updateConfig(config: BotConfig) {
-        repository.updateConfig(config)
-    }
-
-    fun clearTradeHistory() {
-        repository.clearHistory()
-    }
-
-    fun resetBalance(amount: Double) {
-        repository.resetBalance(amount)
-        liveEngine.resetMartingale()
-    }
-
+    /** A null file runs the same settings over every available dataset. */
     fun runBacktest(
-        fileName: String,
+        fileName: String?,
         strategy: StrategyType,
         fastPeriod: Int,
         slowPeriod: Int,
         expiration: Int,
         useMartingale: Boolean
     ) {
-        _isBacktesting.value = true
-        _backtestResult.value = null
-        viewModelScope.launch(Dispatchers.Default) {
-            val candles = BacktestEngine.loadCandlesFromAsset(getApplication(), fileName)
-            val config = repository.botConfig.value
-            val result = BacktestEngine.runBacktest(
-                fileName = fileName,
-                candles = candles,
-                strategy = strategy,
-                fastPeriod = fastPeriod,
-                slowPeriod = slowPeriod,
-                expirationCandles = expiration,
-                payoutRate = config.payoutPercentage,
-                baseStake = config.baseStake,
-                useMartingale = useMartingale,
-                martingaleMultiplier = config.martingaleMultiplier,
-                initialDeposit = config.initialDeposit
-            )
-            _backtestResult.value = result
-            _isBacktesting.value = false
+        val files = if (fileName == null) availableDatasets.value else listOf(fileName)
+        if (files.isEmpty() || !_isBacktesting.compareAndSet(false, true)) return
+
+        val settings = botConfig.value
+        if (fileName == null) {
+            _batchBacktestResults.value = emptyList()
+        } else {
+            _backtestResult.value = null
         }
-    }
 
-    fun runBatchBacktest(
-        strategy: StrategyType,
-        fastPeriod: Int,
-        slowPeriod: Int,
-        expiration: Int,
-        useMartingale: Boolean
-    ) {
-        _isBacktesting.value = true
-        _batchBacktestResults.value = emptyList()
         viewModelScope.launch(Dispatchers.Default) {
-            val datasets = _availableDatasets.value
-            val results = mutableListOf<BacktestSummary>()
-            val config = repository.botConfig.value
-
-            for (fileName in datasets) {
-                val candles = BacktestEngine.loadCandlesFromAsset(getApplication(), fileName)
-                if (candles.size >= 40) {
-                    val res = BacktestEngine.runBacktest(
-                        fileName = fileName,
+            try {
+                val results = files.mapNotNull { file ->
+                    ensureActive()
+                    val candles = BacktestEngine.loadCandlesFromAsset(getApplication(), file)
+                    if (fileName == null && candles.size < BacktestEngine.MIN_CANDLES) {
+                        return@mapNotNull null
+                    }
+                    BacktestEngine.runBacktest(
+                        fileName = file,
                         candles = candles,
                         strategy = strategy,
                         fastPeriod = fastPeriod,
                         slowPeriod = slowPeriod,
                         expirationCandles = expiration,
-                        payoutRate = config.payoutPercentage,
-                        baseStake = config.baseStake,
+                        payoutRate = settings.payoutPercentage,
+                        baseStake = settings.baseStake,
                         useMartingale = useMartingale,
-                        martingaleMultiplier = config.martingaleMultiplier,
-                        initialDeposit = config.initialDeposit
+                        martingaleMultiplier = settings.martingaleMultiplier,
+                        initialDeposit = settings.initialDeposit
                     )
-                    results.add(res)
                 }
+                if (fileName == null) {
+                    _batchBacktestResults.value = results
+                } else {
+                    _backtestResult.value = results.singleOrNull()
+                }
+            } finally {
+                _isBacktesting.value = false
             }
-            _batchBacktestResults.value = results
-            _isBacktesting.value = false
         }
     }
 }
