@@ -1,124 +1,85 @@
+"""Replay the original 3/8 SMA report against the bundled one-minute files."""
+
 import csv
-import os
-from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple
 
-from stock_indicators import indicators
-from stock_indicators.indicators.common.enums import Match
-from stock_indicators.indicators.common.quote import Quote
-
-from utils import get_value
+from prices import Candle, crossover, price
 
 TIMEFRAME = 1  # minutes
 EXPIRATION = 1  # candles
+DATA_DIR = Path(__file__).resolve().parent / f"data_{TIMEFRAME}m"
+
+
+class Result(NamedTuple):
+    orders: int
+    wins: int
+    draws: int
+    losses: int
+
+    @property
+    def win_percent(self):
+        return round(100 * self.wins / self.orders, 2) if self.orders else 0.0
 
 
 def get_csv_files():
-    filenames = []
-    for filename in os.listdir(f'data_{TIMEFRAME}m'):
-        if 'csv' not in filename:
-            continue
-        filenames.append(filename)
-    return sorted(filenames)
+    return sorted(path.name for path in DATA_DIR.glob("*.csv"))
 
 
 def get_quotes(filename):
-    #  data from csv file
-    quotes = []
-    with open(f'data_{TIMEFRAME}m/{filename}') as csv_file:
-        csv_reader = csv.reader(csv_file, delimiter=',')
-        for row in csv_reader:
-            try:
-                timestamp = datetime.fromtimestamp(float(row[1]))
-            except ValueError:  
+    candles = []
+    with (DATA_DIR / filename).open(newline="", encoding="utf-8-sig") as source:
+        rows = csv.reader(source)
+        next(rows, None)
+        # Two archived headers mislabel the prices. The rows all use the
+        # original export order: index, timestamp, open, close, high, low.
+        for line, row in enumerate(rows, start=2):
+            if not row:
                 continue
             try:
-                quotes.append(Quote(
-                    date=timestamp,
-                    open=row[2],
-                    high=row[4],
-                    low=row[5],
-                    close=row[3],
-                    volume=None))
-            except ValueError:  
-                quotes.append(Quote(
-                    date=timestamp,
-                    open=str(row[2]).replace('.', ','),
-                    high=str(row[4]).replace('.', ','),
-                    low=str(row[5]).replace('.', ','),
-                    close=str(row[3]).replace('.', ','),
-                    volume=None))
-            except Exception as e:
-                print(e)
-    return quotes
+                _, timestamp, opening, close, high, low = row
+                candles.append(Candle(
+                    int(float(timestamp)), price(opening), price(close), price(high), price(low)
+                ))
+            except (ValueError, OverflowError) as error:
+                raise ValueError(f"{filename}:{line}: invalid candle") from error
+    return candles
 
 
 def check_indicators(quotes):
-    sma_short = indicators.get_sma(quotes, lookback_periods=3)
-    sma_long = indicators.get_sma(quotes, lookback_periods=8)
+    closes = [quote.close for quote in quotes]
+    wins = draws = losses = 0
+    for index in range(41, len(closes)):
+        signal = crossover(closes[index - 8:index + 1])
+        if not signal:
+            continue
+        # Match the historical script's negative indexing at the end of a file.
+        # This wraps expiry back to the start and is only for reproducing its report.
+        entry = closes[index]
+        expiry = closes[(index + EXPIRATION) % len(closes)]
+        if entry == expiry:
+            draws += 1
+        elif (signal == "put" and entry < expiry) or (signal == "call" and entry > expiry):
+            wins += 1
+        else:
+            losses += 1
+    return Result(wins + draws + losses, wins, draws, losses)
 
-    orders = 0
-    wins = 0
-    draws = 0
-    loses = 0
 
-    for i in range(1, len(quotes) - 40, 1):
-        try:
-
-            # put condition
-            if sma_short[-i-1].sma > sma_long[-i-1].sma and sma_short[-i].sma < sma_long[-i].sma:
-                if get_value(quotes[-i]) < get_value(quotes[-i-1]) < get_value(quotes[-i-2]):
-
-                        if get_value(quotes[-i]) < get_value(quotes[-i + EXPIRATION]):
-                            orders += 1
-                            wins += 1
-                        elif get_value(quotes[-i]) == get_value(quotes[-i + EXPIRATION]):
-                            orders += 1
-                            draws += 1
-                        else:
-                            orders += 1
-                            loses += 1
-
-            # call condition
-            if sma_short[-i-1].sma < sma_long[-i-1].sma and sma_short[-i].sma > sma_long[-i].sma:
-                if get_value(quotes[-i]) > get_value(quotes[-i-1]) > get_value(quotes[-i-2]):
-
-                        if get_value(quotes[-i]) > get_value(quotes[-i + EXPIRATION]):
-                            orders += 1
-                            wins += 1
-                        elif get_value(quotes[-i]) == get_value(quotes[-i + EXPIRATION]):
-                            orders += 1
-                            draws += 1
-                        else:
-                            orders += 1
-                            loses += 1
-
-        except:
-            pass
-
-    return orders, wins, draws, loses
+def report(name, result):
+    print(f"{name} Orders: {result.orders} Wins: {result.wins} Draws: {result.draws} "
+          f"Losses: {result.losses} Win percent: {result.win_percent} %")
 
 
 def main():
-    csv_files = get_csv_files()
-
-    all_orders = 0
-    all_wins = 0
-    all_draws = 0
-    all_loses = 0
-
-    for csv_file in csv_files:
-        quotes = get_quotes(csv_file)
-        orders, wins, draws, loses = check_indicators(quotes)
-        print(csv_file, 'Orders:', orders, 'Wins:', wins, 'Loses:', loses, 'Win percent:', round(wins * 100 / orders, 2), '%')
-
-        all_orders += orders
-        all_wins += wins
-        all_draws += draws
-        all_loses += loses
-
-    print('---')
-    print('All Orders:', all_orders, 'All Wins:', all_wins, 'All Draws:', all_draws, 'All Loses:', all_loses, 'Win percent:', round(all_wins * 100 / all_orders, 2), '%')
+    totals = Result(0, 0, 0, 0)
+    for filename in get_csv_files():
+        result = check_indicators(get_quotes(filename))
+        report(filename, result)
+        totals = Result(*(a + b for a, b in zip(totals, result)))
+    print("---")
+    report("All", totals)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

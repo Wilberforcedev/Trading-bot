@@ -1,259 +1,147 @@
-import base64
-import json
-import random
+"""Three-point momentum with a balance-based stake ladder on the demo page."""
+
+import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
+from math import isfinite
 
-from selenium.webdriver.common.by import By
+from utils import run_demo
 
-from utils import companies, get_driver
+PERIOD = 60
+MIN_PRICES = 460
+MAX_PRICES = 1000
+MARTINGALE_COEFFICIENT = 2.0
 
-BASE_URL = 'https://pocketoption.com' 
-LENGTH_STACK_MIN = 460
-LENGTH_STACK_MAX = 1000  
-PERIOD = 60 
-TIME = 1
-SMA_LONG = 50
-SMA_SHORT = 8
-PERCENTAGE = 0.91  
-STACK = {} 
-ACTIONS = {}  
-MAX_ACTIONS = 1
-ACTIONS_SECONDS = PERIOD - 1  
-LAST_REFRESH = datetime.now()
-CURRENCY = None
-CURRENCY_CHANGE = False
-CURRENCY_CHANGE_DATE = datetime.now()
-HISTORY_TAKEN = False  
-CLOSED_TRADES_LENGTH = 3
-MODEL = None
-SCALER = None
-PREVIOUS = 1200
-MAX_DEPOSIT = 0
-MIN_DEPOSIT = 0
-INIT_DEPOSIT = None
-NUMBERS = {
-    '0': '11',
-    '1': '7',
-    '2': '8',
-    '3': '9',
-    '4': '4',
-    '5': '5',
-    '6': '6',
-    '7': '1',
-    '8': '2',
-    '9': '3',
-}
-IS_AMOUNT_SET = True
-AMOUNTS = []  # 1, 3, 8, 18, 39, 82, 172
-EARNINGS = 15  
-MARTINGALE_COEFFICIENT = 2.0  
-
-driver = get_driver()
+BALANCE = "header .balance-info-block__balance > span"
+EXPIRY_MODE = "#put-call-buttons-chart-1 .block--expiration-inputs .control-buttons__wrapper svg"
+CLOSED_TAB = "#bar-chart .right-widget-container .widget-slot__header .divider ul > li:nth-child(2)"
+STAKE = "#put-call-buttons-chart-1 .block--bet-amount input[type=text]"
+KEYPAD = "#modal-root .virtual-keyboard > div > div:nth-child({}) > div"
+KEY_POSITIONS = (11, 7, 8, 9, 4, 5, 6, 1, 2, 3)
 
 
-def load_web_driver():
-    url = f'{BASE_URL}/en/cabinet/demo-quick-high-low/'
-    driver.get(url)
-
-
-def change_currency():
-    current_symbol = driver.find_element(by=By.CLASS_NAME, value='current-symbol')
-    current_symbol.click()
-    # time.sleep(random.random())  # 0-1 sec
-    currencies = driver.find_elements(By.XPATH, "//li[contains(., '92%')]")
-    if currencies:
-        # click random currency
-        while True:
-            currency = random.choice(currencies)
-            if CURRENCY not in currency.text:
-                break  # avoid repeats
-        currency.click()
-    else:
-        pass
-
-
-def do_action(signal):
-    action = True
-    try:
-        last_value = list(STACK.values())[-1]
-    except:
-        return
-
-    global ACTIONS, IS_AMOUNT_SET
-    for dat in list(ACTIONS.keys()):
-        if dat < datetime.now() - timedelta(seconds=ACTIONS_SECONDS):
-            del ACTIONS[dat]
-
-    if action:
-        if len(ACTIONS) >= MAX_ACTIONS:
-
-            action = False
-
-    if action:
-        if ACTIONS:
-            if signal == 'call' and last_value >= min(list(ACTIONS.values())):
-                action = False
-            elif signal == 'put' and last_value <= max(list(ACTIONS.values())):
-                action = False
-
-    if action:
-        try:
-            print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {signal.upper()}, currency: {CURRENCY} last_value: {last_value}")
-            driver.find_element(by=By.CLASS_NAME, value=f'btn-{signal}').click()
-            ACTIONS[datetime.now()] = last_value
-            IS_AMOUNT_SET = False
-        except Exception as e:
-            print(e)
-
-
-def hand_delay():
-    time.sleep(random.choice([0.2, 0.3, 0.4, 0.5, 0.6]))
-    pass
-
-
-def get_amounts(amount):
-    if amount > 20000:
-        amount = 20000
+def get_amounts(balance):
+    amount = min(balance, 20_000)
     amounts = []
-    while True:
+    while amount >= 2 * MARTINGALE_COEFFICIENT:
         amount = int(amount / MARTINGALE_COEFFICIENT)
-        amounts.insert(0, amount)
-        if amounts[0] <= 1:
-            amounts[0] = 1
-            print('Martingale stack:', amounts, 'init deposit:', INIT_DEPOSIT)
-            return amounts
+        amounts.append(amount)
+    return [1, *reversed(amounts)]
 
 
-def get_deposit_value(deposit):
-    return float(deposit.text.replace(',', ''))
+def next_stake(current, amounts, result):
+    if result == "win":
+        return 1
+    if result == "draw":
+        return current
+    if result != "loss":
+        raise ValueError("Unknown trade result")
+    if current not in amounts or current == amounts[-1]:
+        return 1
+    return amounts[amounts.index(current) + 1]
 
 
-def check_values(stack):
-    try:
-        deposit = driver.find_element(by=By.CSS_SELECTOR, value='body > div.wrapper > div.wrapper__top > header > div.right-block.js-right-block > div.right-block__item.js-drop-down-modal-open > div > div.balance-info-block__data > div.balance-info-block__balance > span')
-    except Exception as e:
-        print(e)
+def trade_result(text):
+    lines = text.splitlines()
+    if len(lines) < 5 or not all(lines[3:5]):
+        raise ValueError("Unrecognised closed trade")
+    if lines[4] != "$0":
+        return "win"
+    return "draw" if lines[3] != "$0" else "loss"
 
-    time_style = driver.find_element(by=By.CSS_SELECTOR, value='#put-call-buttons-chart-1 > div > div.blocks-wrap > div.block.block--expiration-inputs > div.block__control.control > div.control-buttons__wrapper > div > a > div > div > svg')
-    if 'exp-mode-2.svg' in time_style.get_attribute('data-src'):  
-        time_style.click()  
 
-    global IS_AMOUNT_SET, AMOUNTS, INIT_DEPOSIT
+def momentum(prices):
+    now = prices[-1]
+    previous = prices[-1 - PERIOD]
+    earlier = prices[-1 - PERIOD * 2]
+    if now < previous < earlier:
+        return "put"
+    if now > previous > earlier:
+        return "call"
+    return None
 
-    if not INIT_DEPOSIT:
-        INIT_DEPOSIT = get_deposit_value(deposit)
 
-    if not AMOUNTS:    
-        AMOUNTS = get_amounts(get_deposit_value(deposit))
+class TrendStrategy:
+    def __init__(self, page, symbol):
+        self.page = page
+        self.pending_until = None
+        self.select_symbol(symbol)
 
-    if not IS_AMOUNT_SET:
-        if ACTIONS and list(ACTIONS.keys())[-1] + timedelta(seconds=PERIOD + 5) > datetime.now():
+    def select_symbol(self, symbol):
+        if self.pending_until is not None:
+            raise RuntimeError("Asset changed with an unsettled demo trade")
+        self.symbol = symbol
+        self.prices = {}
+        self.amounts = []
+
+    def on_snapshot(self, snapshot):
+        if snapshot.history:
+            self.prices = dict(snapshot.history[-MAX_PRICES:])
+
+    def balance(self):
+        balance = float(self.page.find(BALANCE).text.replace(",", ""))
+        if not isfinite(balance) or balance < 1:
+            raise ValueError("Invalid or insufficient demo balance")
+        return balance
+
+    def enter_amount(self, field, amount):
+        field.click()
+        time.sleep(0.8)
+        for digit in str(amount):
+            self.page.find(KEYPAD.format(KEY_POSITIONS[int(digit)])).click()
+            time.sleep(0.3)
+        if int(field.get_attribute("value")) != amount:
+            raise RuntimeError("The demo stake did not update")
+
+    def settle(self):
+        tab = self.page.find(CLOSED_TAB)
+        if not tab.get_attribute("class"):
+            tab.click()
+        trades = self.page.find_all(".deals-list__item")
+        if not trades:
+            return False
+
+        result = trade_result(trades[0].text)
+        field = self.page.find(STAKE)
+        current = int(field.get_attribute("value"))
+        amount = next_stake(current, self.amounts, result)
+        if amount != current:
+            self.enter_amount(field, amount)
+            if result == "win":
+                self.amounts = get_amounts(self.balance())
+        tab.click()
+        logging.info("Last result: %s, next stake: %d", result, amount)
+        return True
+
+    def on_tick(self, tick):
+        if self.prices and tick.timestamp <= next(reversed(self.prices)):
+            return
+        self.prices[tick.timestamp] = tick.close
+        if len(self.prices) > MAX_PRICES:
+            del self.prices[next(iter(self.prices))]
+        if len(self.prices) < MIN_PRICES:
             return
 
-        try:
-            closed_tab = driver.find_element(by=By.CSS_SELECTOR, value='#bar-chart > div > div > div.right-widget-container > div > div.widget-slot__header > div.divider > ul > li:nth-child(2) > a')
-            closed_tab_parent = closed_tab.find_element(by=By.XPATH, value='..')
-            if closed_tab_parent.get_attribute('class') == '':
-                closed_tab_parent.click()
-        except:
-            pass
+        if self.pending_until is not None:
+            if time.monotonic() < self.pending_until or not self.settle():
+                return
+            self.pending_until = None
+        if datetime.now().second % 10:
+            return
 
-        closed_trades = driver.find_elements(by=By.CLASS_NAME, value='deals-list__item')
-        if closed_trades:
-            last_split = closed_trades[0].text.split('\n')
-            try:
-                amount = driver.find_element(by=By.CSS_SELECTOR, value='#put-call-buttons-chart-1 > div > div.blocks-wrap > div.block.block--bet-amount > div.block__control.control > div.control__value.value.value--several-items > div > input[type=text]')
-                amount_value = int(amount.get_attribute('value'))
-                base = '#modal-root > div > div > div > div > div.trading-panel-modal__in > div.virtual-keyboard > div > div:nth-child(%s) > div'
-                if '$0' != last_split[4]:  # win
-                    if amount_value > 1:
-                        amount.click()
-                        hand_delay()
-                        driver.find_element(by=By.CSS_SELECTOR, value=base % NUMBERS['1']).click()
-                        AMOUNTS = get_amounts(get_deposit_value(deposit))  # refresh amounts
-                elif '$0' != last_split[3]:  # draw
-                    pass
-                else:  # lose
-                    amount.click()
-                    time.sleep(random.choice([0.6, 0.7, 0.8, 0.9, 1.0, 1.1]))
-                    if amount_value in AMOUNTS and AMOUNTS.index(amount_value) + 1 < len(AMOUNTS):
-                        next_amount = AMOUNTS[AMOUNTS.index(amount_value) + 1]
-                        for number in str(next_amount):
-                            driver.find_element(by=By.CSS_SELECTOR, value=base % NUMBERS[number]).click()
-                            hand_delay()
-                    else:  # reset to 1
-                        driver.find_element(by=By.CSS_SELECTOR, value=base % NUMBERS['1']).click()
-                        hand_delay()
-                closed_tab_parent.click()
-            except Exception as e:
-                print(e)
-        IS_AMOUNT_SET = True
+        signal = momentum(list(self.prices.values()))
+        if not signal:
+            return
 
-    if IS_AMOUNT_SET and datetime.now().second % 10 == 0:
+        mode = self.page.find(EXPIRY_MODE)
+        if "exp-mode-2.svg" in (mode.get_attribute("data-src") or ""):
+            mode.click()
+        if not self.amounts:
+            self.amounts = get_amounts(self.balance())
 
-        if list(stack.values())[-1] < list(stack.values())[-1 - PERIOD] < list(stack.values())[-1 - PERIOD * 2]:
-            do_action('put')
-        if list(stack.values())[-1] > list(stack.values())[-1 - PERIOD] > list(stack.values())[-1 - PERIOD * 2]:
-            do_action('call')
+        self.page.place(self.symbol, signal)
+        self.pending_until = time.monotonic() + PERIOD + 5
 
 
-def websocket_log(stack):
-    global CURRENCY, CURRENCY_CHANGE, CURRENCY_CHANGE_DATE, LAST_REFRESH, HISTORY_TAKEN, MODEL, INIT_DEPOSIT
-    try:
-        current_symbol = driver.find_element(by=By.CLASS_NAME, value='current-symbol').text
-        if current_symbol != CURRENCY:
-            CURRENCY = current_symbol
-            CURRENCY_CHANGE = True
-            CURRENCY_CHANGE_DATE = datetime.now()
-    except:
-        pass
-
-    if CURRENCY_CHANGE and CURRENCY_CHANGE_DATE < datetime.now() - timedelta(seconds=5):
-        stack = {}  # drop stack when currency changed
-        HISTORY_TAKEN = False  # take history again
-        driver.refresh()  # refresh page to cut off unwanted signals
-        CURRENCY_CHANGE = False
-        MODEL = None
-        INIT_DEPOSIT = None
-
-    for wsData in driver.get_log('performance'):
-        message = json.loads(wsData['message'])['message']
-        response = message.get('params', {}).get('response', {})
-        if response.get('opcode', 0) == 2 and not CURRENCY_CHANGE:
-            payload_str = base64.b64decode(response['payloadData']).decode('utf-8')
-            data = json.loads(payload_str)
-            if not HISTORY_TAKEN:
-                if 'history' in data:
-                    stack = {int(d[0]): d[1] for d in data['history']}
-                    print(f"History taken for asset: {data['asset']}, period: {data['period']}, len_history: {len(data['history'])}, len_stack: {len(stack)}")
-            try:
-                current_symbol = driver.find_element(by=By.CLASS_NAME, value='current-symbol').text
-                symbol, timestamp, value = data[0]
-            except:
-                continue
-            try:
-                if current_symbol.replace('/', '').replace(' ', '') != symbol.replace('_', '').upper() and companies.get(current_symbol) != symbol:
-                    continue
-            except:
-                pass
-
-            if len(stack) == LENGTH_STACK_MAX:
-                first_element = next(iter(stack))
-                del stack[first_element]
-            if len(stack) < LENGTH_STACK_MAX:
-                if int(timestamp) in stack:
-                    return stack
-                else:
-                    stack[int(timestamp)] = value
-            elif len(stack) > LENGTH_STACK_MAX:
-                print(f"Len > {LENGTH_STACK_MAX}!!")
-                stack = {}  # refresh then
-            if len(stack) >= LENGTH_STACK_MIN:
-                check_values(stack)
-    return stack
-
-
-load_web_driver()
-while True:
-    STACK = websocket_log(STACK)
+if __name__ == "__main__":
+    run_demo(TrendStrategy)
