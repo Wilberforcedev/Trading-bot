@@ -1,0 +1,19 @@
+# Android builds and local SDK settings
+.gradle/
+.kotlin/
+.idea/
+**/build/
+local.properties
+*.iml
+*.keystore
+*.jks
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local settings and browser profiles
+.env
+chromedriver*
