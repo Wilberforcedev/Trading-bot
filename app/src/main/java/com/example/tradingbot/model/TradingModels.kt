@@ -16,12 +16,13 @@ enum class TradeStatus {
     ACTIVE,
     WON,
     LOST,
-    DRAW;
+    DRAW,
+    CANCELLED;
 
     fun profitLoss(stake: Double, payoutRate: Double): Double = when (this) {
         WON -> stake * payoutRate
         LOST -> -stake
-        DRAW, ACTIVE -> 0.0
+        DRAW, ACTIVE, CANCELLED -> 0.0
     }
 }
 

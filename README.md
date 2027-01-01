@@ -6,12 +6,20 @@ This repository contains an Android trading simulator and a set of Python demo s
 
 The app uses virtual funds and generates prices locally. Some markets start with a short history from the bundled CSV files. The app does not connect to a broker.
 
-- **Terminal** lets you select a market, place a simulated CALL or PUT, or start the selected strategy. Only one order can be open at a time. Pausing the bot still lets an open order settle.
-- **History** shows closed trades and their effect on the virtual balance. Clearing history and resetting the balance are separate actions.
+- **Terminal** lets you select a market, place a simulated CALL or PUT, or start the selected strategy. Only one order can be open at a time. Pausing the bot still lets an open order settle. The market and simulation speed stay fixed until expiry.
+- **History** filters completed trades by market and outcome. The totals reflect the selected rows. Clearing history deletes all closed and cancelled orders, including any hidden by filters. It leaves open orders and the virtual balance alone. Pause the bot and wait for any open order to close before resetting the balance.
 - **Backtest** replays one file or the whole collection. You can cancel a run or expand a completed result to inspect the entry and expiry prices, stake, profit or loss and balance for each trade. Each file starts with a fresh balance. The largest drawdown is the biggest drop from a previous balance peak. Draws leave a losing streak unchanged.
 - **Settings** controls the base stake, loss multiplier, step limit, expiry and strategy. The indicator threshold applies to both the terminal and the backtest. Changing the stake, multiplier or step limit resets the next stake without changing any open order.
 
 The terminal and backtest use the same stake progression. A win resets the stake and a draw keeps it unchanged. After a loss, the next stake increases unless the step limit has been reached or the increase would use more than half the remaining balance. In either case the next order returns to the base stake. A backtest can also use a fixed stake.
+
+### Saved orders and restarts
+
+The app imports the previous virtual balance once, including a zero balance, and keeps your trade history. It saves each order before displaying it. On settlement, the result and balance change commit together in SQLite. If a write fails, the bot pauses. **Retry** uses the original expiry price and cannot apply the same payout twice.
+
+Starting a new simulation session restores the saved balance and history. The bot starts paused at the base stake. If the last session ended with an unfinished order, there is no recorded closing price. The app marks that order cancelled, with no balance change. History shows the cancellation count separately from wins, draws and losses.
+
+### Build and test
 
 Open the repository root in Android Studio, or install JDK 21 and Android SDK 36 and run the wrapper below. On Windows use `gradlew.bat`. The first run downloads Gradle 9.3.1 and the build dependencies.
 
@@ -20,6 +28,12 @@ Open the repository root in Android Studio, or install JDK 21 and Android SDK 36
 ```
 
 The unit tests cover candle parsing, indicators, order settlement, stake progression, history totals and all 75 combinations of the bundled datasets and replay durations.
+
+With an emulator or test device connected, run the database tests against isolated test files. These cover migration, interrupted orders, failed writes, balance resets and duplicate settlement attempts.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest
+```
 
 ## Python scripts
 
@@ -31,7 +45,7 @@ python Sharon_trading_bot/test_on_historical_data.py
 python Sharon_trading_bot/replay_report.py
 ```
 
-Open `Sharon_Replay.html` in a browser to compare expiry times, filter by outcome and follow each trade on a chart. The report includes the candle data and works offline. To export a trade log, run `python Sharon_trading_bot/test_on_historical_data.py --expiry 2 --csv replay_trades.csv`. Choose a new filename for each export.
+Open `Sharon_Replay.html` in a browser to compare expiry times, filter by outcome and follow each trade on a chart. The report includes the candle data and works offline. **Download CSV** saves the visible rows for the selected session. For a trade log covering all files, run `python Sharon_trading_bot/test_on_historical_data.py --expiry 2 --csv replay_trades.csv`. Choose a new filename for each export.
 
 The [Python guide](Sharon_trading_bot/README.md) covers the four browser demos and their dependencies. Launching a demo can submit orders automatically on the demo page. Importing a module or running the offline tests does not launch Chrome.
 

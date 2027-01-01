@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tradingbot.data.TradingRepository
+import com.example.tradingbot.engine.AccountNotice
 import com.example.tradingbot.engine.BacktestEngine
 import com.example.tradingbot.engine.LiveTradingEngine
 import com.example.tradingbot.model.BacktestSummary
@@ -11,6 +12,7 @@ import com.example.tradingbot.model.BotConfig
 import com.example.tradingbot.model.MarketSymbol
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
+import com.example.tradingbot.model.Trade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -27,6 +29,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val trades = repository.trades
     val botConfig = repository.botConfig
 
+    val accountReady = terminal.accountReady
+    val accountMessage = terminal.accountMessage
     val candles = terminal.candles
     val currentPrice = terminal.currentPrice
     val activeTrades = terminal.activeTrades
@@ -58,7 +62,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.loadHistory()
             val files = BacktestEngine.getAvailableDatasets(application)
             _selectedDataset.value = files.firstOrNull().orEmpty()
             _availableDatasets.value = files
@@ -72,20 +75,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetMartingale() = terminal.resetMartingale()
     fun updateConfig(config: BotConfig) = terminal.updateConfig(config)
 
-    fun setSymbol(symbol: MarketSymbol) {
-        if (terminal.setSymbol(symbol)) {
-            updateConfig(botConfig.value.copy(selectedSymbol = symbol.code))
-        }
-    }
-
-    fun clearTradeHistory() {
-        viewModelScope.launch(Dispatchers.IO) { repository.clearHistory() }
-    }
-
-    fun resetBalance(amount: Double) {
-        repository.resetBalance(amount)
-        terminal.resetMartingale()
-    }
+    fun setSymbol(symbol: MarketSymbol) = terminal.setSymbol(symbol)
+    fun clearTradeHistory(confirmed: List<Trade>) = terminal.clearHistory(confirmed)
+    fun resetBalance(amount: Double) = terminal.resetBalance(amount)
+    fun acknowledgeMessage(notice: AccountNotice) = terminal.acknowledgeMessage(notice)
 
     fun setSelectedDataset(fileName: String) {
         _selectedDataset.value = fileName

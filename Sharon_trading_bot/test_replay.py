@@ -146,6 +146,12 @@ class ReportTests(unittest.TestCase):
                 history.main(args)
             self.assertEqual(output.read_text(), "keep me")
 
+    def test_spreadsheet_formulas_in_filenames_are_exported_as_text(self):
+        for filename in ["=1+2.csv", "+1.csv", "   -12.csv", "@quotes.csv", "\tprice.csv", "＝1.csv"]:
+            with self.subTest(filename=filename):
+                self.assertEqual(history.spreadsheet_filename(filename), "'" + filename)
+        self.assertEqual(history.spreadsheet_filename("EUR,USD.csv"), "EUR,USD.csv")
+
     def test_legacy_mode_is_labelled(self):
         archive = [name for name in history.get_csv_files() if "_2024_2_" in name]
         with (

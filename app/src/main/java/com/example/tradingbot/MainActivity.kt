@@ -5,6 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,10 +21,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +71,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppScreen(viewModel: MainViewModel = viewModel()) {
+    val notice by viewModel.accountMessage.collectAsState()
     var tab by rememberSaveable { mutableStateOf(BotTab.TERMINAL) }
 
     Scaffold(
@@ -80,7 +86,21 @@ fun MainAppScreen(viewModel: MainViewModel = viewModel()) {
                 )
             )
         },
-        bottomBar = { BotNavigation(tab) { tab = it } }
+        bottomBar = {
+            Column(Modifier.fillMaxWidth()) {
+                notice?.let { message ->
+                    Snackbar(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        action = {
+                            TextButton(onClick = { viewModel.acknowledgeMessage(message) }) {
+                                Text(if (message.canRetry) "Retry" else "Dismiss")
+                            }
+                        }
+                    ) { Text(message.text) }
+                }
+                BotNavigation(tab) { tab = it }
+            }
+        }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {

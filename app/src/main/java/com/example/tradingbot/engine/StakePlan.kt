@@ -24,7 +24,7 @@ internal data class StakePlan(val base: Double, val multiplier: Double, val maxS
                     first
                 }
             }
-            TradeStatus.ACTIVE -> error("A stake can only advance after settlement.")
+            TradeStatus.ACTIVE, TradeStatus.CANCELLED -> error("A stake can only advance after settlement.")
         }
     }
 }

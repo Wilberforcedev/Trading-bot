@@ -81,6 +81,7 @@ import kotlin.math.roundToInt
 fun TerminalScreen(viewModel: MainViewModel) {
     val config by viewModel.botConfig.collectAsState()
     val balance by viewModel.balance.collectAsState()
+    val ready by viewModel.accountReady.collectAsState()
     val running by viewModel.isBotRunning.collectAsState()
     val stake by viewModel.currentStake.collectAsState()
     val step by viewModel.martingaleStep.collectAsState()
@@ -91,14 +92,15 @@ fun TerminalScreen(viewModel: MainViewModel) {
     val openTrades by viewModel.activeTrades.collectAsState()
     val logs by viewModel.botLogs.collectAsState()
     val market = MarketSymbols.find(config.selectedSymbol)
+    val idle = ready && openTrades.isEmpty()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item { AccountHeader(balance, running, step, stake) }
-        item { MarketPicker(market) { viewModel.setSymbol(it) } }
+        item { AccountHeader(balance.takeIf { ready }, running, step, stake) }
+        item { MarketPicker(market, idle) { viewModel.setSymbol(it) } }
         item { MarketChart(market, config, candles, currentPrice) }
         item { TechnicalSignals(indicators, config.strategy) }
 
@@ -109,6 +111,8 @@ fun TerminalScreen(viewModel: MainViewModel) {
         item {
             TradingControls(
                 running = running,
+                ready = ready,
+                idle = idle,
                 stake = stake,
                 speed = speed,
                 onToggle = { if (running) viewModel.stopBot() else viewModel.startBot() },
@@ -122,7 +126,7 @@ fun TerminalScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun AccountHeader(balance: Double, running: Boolean, step: Int, stake: Double) {
+private fun AccountHeader(balance: Double?, running: Boolean, step: Int, stake: Double) {
     TradingCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -131,7 +135,7 @@ private fun AccountHeader(balance: Double, running: Boolean, step: Int, stake: D
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 SectionTitle("VIRTUAL BALANCE")
-                Text(money(balance), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                Text(balance?.let(::money) ?: "—", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
             }
             Column(
                 horizontalAlignment = Alignment.End,
@@ -170,7 +174,7 @@ private val MarketSymbol.payoutLabel: String
     get() = "${(payoutRate * 100).toInt()}%"
 
 @Composable
-private fun MarketPicker(selected: MarketSymbol, onSelect: (MarketSymbol) -> Unit) {
+private fun MarketPicker(selected: MarketSymbol, enabled: Boolean, onSelect: (MarketSymbol) -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     LazyRow(
         modifier = Modifier.fillMaxWidth().selectableGroup(),
@@ -184,7 +188,7 @@ private fun MarketPicker(selected: MarketSymbol, onSelect: (MarketSymbol) -> Uni
                     .background(if (active) PrimaryBlue else SurfaceDark)
                     .border(1.dp, if (active) PrimaryBlue else BorderStroke, shape)
                     .testTag("asset_chip_${symbol.code.replace(" ", "_")}")
-                    .selectable(active, role = Role.RadioButton) { onSelect(symbol) }
+                    .selectable(active, enabled = enabled, role = Role.RadioButton) { onSelect(symbol) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -298,6 +302,7 @@ private fun ActiveOrder(trade: Trade, currentPrice: Double) {
         TradeStatus.LOST -> "OUT OF MONEY" to LossRed
         TradeStatus.DRAW -> "AT THE MONEY" to AccentGold
         TradeStatus.ACTIVE -> "OPEN" to TextSecondary
+        TradeStatus.CANCELLED -> "CANCELLED" to TextSecondary
     }
     TradingCard(padding = 12.dp, color = SurfaceElevated, borderColor = color.copy(alpha = 0.5f)) {
         Row(
@@ -338,6 +343,8 @@ private fun ActiveOrder(trade: Trade, currentPrice: Double) {
 @Composable
 private fun TradingControls(
     running: Boolean,
+    ready: Boolean,
+    idle: Boolean,
     stake: Double,
     speed: Int,
     onToggle: () -> Unit,
@@ -352,10 +359,15 @@ private fun TradingControls(
             verticalAlignment = Alignment.CenterVertically
         ) {
             SectionTitle("SPEED")
-            NumberChoices(listOf(1, 2, 5), speed, PrimaryBlue, suffix = "X", onSelect = onSpeedChange)
+            if (idle) {
+                NumberChoices(listOf(1, 2, 5), speed, PrimaryBlue, suffix = "X", onSelect = onSpeedChange)
+            } else {
+                Text("${speed}X", color = TextSecondary, fontSize = 12.sp)
+            }
             Spacer(Modifier.weight(1f))
             OutlinedButton(
                 onClick = onReset,
+                enabled = ready,
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
@@ -364,15 +376,22 @@ private fun TradingControls(
                 Text("Reset Stake", fontSize = 11.sp)
             }
         }
+        if (!idle) {
+            Text(
+                if (!ready) "Waiting for the saved account." else "Market and speed are fixed until expiry.",
+                color = TextSecondary, fontSize = 12.sp
+            )
+        }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SignalType.entries.forEach { signal ->
-                TradeButton(signal, stake, Modifier.weight(1f)) { onTrade(signal) }
+                TradeButton(signal, stake, idle, Modifier.weight(1f)) { onTrade(signal) }
             }
         }
         Spacer(Modifier.height(12.dp))
         Button(
             onClick = onToggle,
+            enabled = ready,
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (running) LossRed.copy(alpha = 0.85f) else PrimaryBlue
             ),
@@ -393,11 +412,12 @@ private fun TradingControls(
 }
 
 @Composable
-private fun TradeButton(signal: SignalType, stake: Double, modifier: Modifier, onClick: () -> Unit) {
+private fun TradeButton(signal: SignalType, stake: Double, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val isCall = signal == SignalType.CALL
-    val textColor = if (isCall) Color.Black else Color.White
+    val textColor = if (!enabled) TextMuted else if (isCall) Color.Black else Color.White
     Button(
         onClick = onClick,
+        enabled = enabled,
         colors = ButtonDefaults.buttonColors(containerColor = signal.buttonColor),
         shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(6.dp),

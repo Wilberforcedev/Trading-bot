@@ -38,10 +38,15 @@ function textNode(tag, text, className = "") {
   return el;
 }
 
-function renderOverview() {
-  const trades = samples.flatMap(sample => sample.trades[expiry]);
+function countOutcomes(trades) {
   const counts = { WON: 0, LOST: 0, DRAW: 0 };
   for (const trade of trades) counts[trade.outcome]++;
+  return counts;
+}
+
+function renderOverview() {
+  const trades = samples.flatMap(sample => sample.trades[expiry]);
+  const counts = countOutcomes(trades);
   byId("total").textContent = trades.length;
   byId("wins").textContent = counts.WON;
   byId("losses").textContent = counts.LOST;
@@ -102,12 +107,22 @@ function renderDetail() {
   const range = clock(first) + "–" + clock(last);
   byId("session").textContent = dateOf(market) + " · " + range + " · " + market.candles.length + " candles";
 
+  const session = market.trades[expiry];
+  const counts = countOutcomes(session);
+  byId("session-summary").replaceChildren(
+    "This session · ",
+    textNode("span", counts.WON + (counts.WON === 1 ? " win" : " wins"), "won"), " · ",
+    textNode("span", counts.LOST + (counts.LOST === 1 ? " loss" : " losses"), "lost"), " · ",
+    counts.DRAW + (counts.DRAW === 1 ? " draw" : " draws")
+  );
+
   const trades = visibleTrades();
-  byId("log-count").textContent = trades.length + " of " + market.trades[expiry].length;
+  byId("log-count").textContent = trades.length + " of " + session.length;
+  byId("download-csv").disabled = trades.length === 0;
   byId("empty").hidden = trades.length > 0;
   byId("orders").replaceChildren();
   for (const trade of trades) {
-    const number = market.trades[expiry].indexOf(trade) + 1;
+    const number = session.indexOf(trade) + 1;
     const row = document.createElement("tr");
     const action = textNode("button", "#" + number + "  " + trade.direction);
     const firstCell = document.createElement("td");
@@ -120,6 +135,49 @@ function renderDetail() {
   }
   byId("orders").closest(".table-wrap").scrollTop = 0;
   inspect(trades[0] || null, false);
+}
+
+function csvFilename(filename) {
+  // A local filename could otherwise be evaluated as a spreadsheet formula.
+  if (/^[\t\r\n]|^\s*[=+@＝＋－＠-]/u.test(filename)) filename = "'" + filename;
+  return /[",\r\n]/.test(filename) ? '"' + filename.replaceAll('"', '""') + '"' : filename;
+}
+
+function csvPrice(value) {
+  // Match Python's float formatting, independently of the chart's five decimals.
+  if (value < 0.0001 || value >= 1e16) {
+    return value.toExponential().replace(/e-(\d)$/, "e-0$1");
+  }
+  return Number.isInteger(value) ? value.toFixed(1) : String(value);
+}
+
+function tradesCsv(filename, trades) {
+  const file = csvFilename(filename);
+  const rows = ["filename,entry_timestamp,expiry_timestamp,direction,entry_price,exit_price,outcome"];
+  for (const trade of trades) {
+    rows.push([
+      file, trade.entry_timestamp, trade.expiry_timestamp, trade.direction,
+      csvPrice(trade.entry_price), csvPrice(trade.exit_price), trade.outcome
+    ].join(","));
+  }
+  return rows.join("\r\n") + "\r\n";
+}
+
+function downloadTrades() {
+  const trades = visibleTrades();
+  if (!trades.length) return;
+
+  const session = market.file.replace(/\.csv$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 100);
+  const filter = byId("filter").value.toLowerCase() || "all";
+  const blob = new Blob([tradesCsv(market.file, trades)], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `Sharon-${session}-${expiry}min-${filter}.csv`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function inspect(trade, scroll = true) {
@@ -271,6 +329,7 @@ function step(delta) {
 byId("previous").onclick = () => step(-1);
 byId("next").onclick = () => step(1);
 byId("filter").onchange = renderDetail;
+byId("download-csv").onclick = downloadTrades;
 byId("search").oninput = renderMarkets;
 for (const option of document.querySelectorAll("[data-expiry]")) {
   option.onclick = () => {

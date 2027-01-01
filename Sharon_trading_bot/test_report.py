@@ -1,14 +1,16 @@
 """Check the data and file handling of the standalone HTML replay."""
 
+import csv
 import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import replay_report
+import test_on_historical_data as history
 
 
 def embedded_samples(html):
@@ -27,6 +29,30 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("/* script */", html)
         self.assertNotIn("/* styles */", html)
         self.assertNotIn("<script src=", html)
+        self.assertIn('id="session-summary"', html)
+        self.assertIn('id="download-csv"', html)
+
+    def test_report_has_unrounded_cli_fields_in_trade_order(self):
+        filename = "AUDCADOTC_2024_2_2_18.csv"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(replay_report, "get_csv_files", return_value=[filename]),
+            patch.object(history, "get_csv_files", return_value=[filename]),
+            redirect_stdout(io.StringIO()),
+        ):
+            html = replay_report.build_report()
+            sample, = embedded_samples(html)
+            output = Path(directory) / "trades.csv"
+            history.main(["--expiry", "2", "--csv", str(output)])
+            with output.open(encoding="utf-8", newline="") as source:
+                header, *rows = csv.reader(source)
+
+        self.assertIn(",".join(header), html)
+        expected = [
+            [sample["file"], *(str(trade[field]) for field in header[1:])]
+            for trade in sample["trades"]["2"]
+        ]
+        self.assertEqual(rows, expected)
 
     def test_filename_does_not_close_the_data_element(self):
         filename = "</script><script>alert(1)</script>"

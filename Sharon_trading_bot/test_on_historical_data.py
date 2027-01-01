@@ -153,6 +153,13 @@ def report(name, result):
           f"Losses: {result.losses} Win percent: {result.win_percent} %")
 
 
+def spreadsheet_filename(filename):
+    # Spreadsheet programs may interpret a local filename as a formula.
+    if filename.startswith(("\t", "\r", "\n")) or filename.lstrip().startswith(tuple("=+-@＝＋－＠")):
+        return "'" + filename
+    return filename
+
+
 def run(expiry, legacy, output):
     if legacy:
         print("Legacy replay (reversed scoring and wraparound expiry)")
@@ -165,7 +172,8 @@ def run(expiry, legacy, output):
         quotes = get_quotes(filename, legacy=legacy)
         if output:
             trades = list(replay(quotes, expiry))
-            export_rows.extend((filename, *trade) for trade in trades)
+            label = spreadsheet_filename(filename)
+            export_rows.extend((label, *trade) for trade in trades)
             result = summarize(trades)
         else:
             result = check_indicators(quotes, expiry, legacy=legacy)

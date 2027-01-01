@@ -38,6 +38,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
     val saved by viewModel.botConfig.collectAsState()
+    val ready by viewModel.accountReady.collectAsState()
     var draft by remember(saved) { mutableStateOf(saved) }
     var showSaved by remember { mutableStateOf(false) }
 
@@ -53,7 +54,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     ) {
         item { StakeSettings(draft, ::edit) }
         item {
-            StrategySettings(draft, ::edit, showSaved) {
+            StrategySettings(draft, ::edit, showSaved, ready) {
                 viewModel.updateConfig(draft)
                 showSaved = true
             }
@@ -100,6 +101,7 @@ private fun StrategySettings(
     config: BotConfig,
     onChange: (BotConfig) -> Unit,
     showSaved: Boolean,
+    ready: Boolean,
     onSave: () -> Unit
 ) {
     TradingCard {
@@ -121,6 +123,7 @@ private fun StrategySettings(
             }
             Button(
                 onClick = onSave,
+                enabled = ready,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().height(44.dp).testTag("save_settings_button")
             ) {

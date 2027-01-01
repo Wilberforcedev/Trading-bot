@@ -13,10 +13,10 @@ python replay_report.py
 python -m unittest discover
 ```
 
-Open `Sharon_Replay.html` in a browser to explore the 25 bundled datasets. Change the expiry, pick a session and select a trade in the log or on the chart. The summary covers all files at that expiry. The outcome filter applies to the selected session. The file includes all the data it displays.
+Open `Sharon_Replay.html` in a browser to explore the 25 bundled datasets. Change the expiry, pick a session and select a trade in the log or on the chart. The summary covers all files at that expiry. The chart shows the selected session’s wins, losses and draws. Select **Download CSV** to save just the trades shown in the log. The file name identifies the session, expiry and filter. A filter with no matches disables the button.
 
 - `--expiry` accepts 1, 2 or 3 minutes and defaults to 1.
-- `--csv PATH` writes one row per settled trade. Entry and expiry times are Unix seconds in UTC.
+- `--csv PATH` exports every session at the selected expiry, with one row per settled trade. Entry and expiry times are Unix seconds in UTC.
 - `python replay_report.py another_run.html` writes the interactive report to a new file. Both exports refuse to overwrite files or write inside the input directory.
 - `python test_on_historical_data.py --legacy` reproduces the original one-minute summary. It keeps the original warm-up, reversed scoring and wraparound to the first candle for a final entry. Run this option on its own when checking older reports.
 

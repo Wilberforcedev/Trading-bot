@@ -79,9 +79,10 @@ aside { padding: 17px 0 8px }
 .steps { gap: 6px }
 .steps button { padding: 6px 11px }
 .log { overflow: hidden }
-.log > .row { padding: 14px 20px }
+.log > .row { padding: 14px 20px; flex-wrap: wrap }
 #log-count { margin-left: 5px }
-#filter { font-size: 12px }
+.log-actions { display: flex; gap: 8px; font-size: 12px }
+#download-csv { color: var(--mint); font-weight: 600 }
 .table-wrap { position: relative; max-height: 370px; overflow: auto; scrollbar-color: #364961 transparent }
 table { width: 100%; border-collapse: separate; border-spacing: 0; white-space: nowrap; font-size: 13px }
 th, td { padding: 11px 16px; text-align: right; border-top: 1px solid var(--line) }
@@ -128,6 +129,8 @@ footer { margin: 20px 0 32px; font-size: 12px }
   tr > :nth-child(4), tr > :nth-child(5) { display: none }
   .overview > div { padding: 0 4px }
   .overview b { font-size: 15px }
-  .log > .row { gap: 5px }
+  .log > .row { gap: 8px }
+  .log-actions { width: 100% }
+  .log-actions > * { min-width: 0; flex: 1; padding: 10px 6px }
   #filter { padding: 8px 5px }
 }

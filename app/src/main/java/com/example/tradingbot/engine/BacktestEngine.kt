@@ -189,7 +189,7 @@ object BacktestEngine {
                     longestStreak = maxOf(longestStreak, streak)
                 }
                 TradeStatus.DRAW -> draws++
-                TradeStatus.ACTIVE -> error("Backtest trades must be settled.")
+                TradeStatus.ACTIVE, TradeStatus.CANCELLED -> error("Backtest trades must be settled.")
             }
         }
 

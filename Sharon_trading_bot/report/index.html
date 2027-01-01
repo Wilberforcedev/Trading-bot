@@ -35,7 +35,7 @@
       </div>
     </section>
     <section class="panel overview" aria-label="All datasets" aria-live="polite">
-      <div><span>All trades</span><b id="total"></b></div>
+      <div><span>Trades · all datasets</span><b id="total"></b></div>
       <div><span>Win rate</span><b id="rate"></b></div>
       <div><span>Wins</span><b id="wins" class="won"></b></div>
       <div><span>Losses</span><b id="losses" class="lost"></b></div>
@@ -52,7 +52,11 @@
       <div class="detail">
         <section class="panel chart">
           <div class="row chart-head">
-            <div><h2 id="symbol"></h2><p id="session"></p></div>
+            <div>
+              <h2 id="symbol"></h2>
+              <p id="session"></p>
+              <p id="session-summary" aria-live="polite"></p>
+            </div>
             <div class="legend"><span>SMA 3</span><span>SMA 8</span></div>
           </div>
           <canvas id="plot" aria-label="Closing prices and moving averages. Select a marker to inspect a trade."></canvas>
@@ -67,12 +71,16 @@
         <section class="panel log">
           <div class="row">
             <h2>Trade log <span id="log-count"></span></h2>
-            <select id="filter" aria-label="Filter by outcome">
-              <option value="">All outcomes</option>
-              <option value="WON">Wins</option>
-              <option value="LOST">Losses</option>
-              <option value="DRAW">Draws</option>
-            </select>
+            <div class="log-actions">
+              <select id="filter" aria-label="Filter by outcome">
+                <option value="">All outcomes</option>
+                <option value="WON">Wins</option>
+                <option value="LOST">Losses</option>
+                <option value="DRAW">Draws</option>
+              </select>
+              <button id="download-csv" type="button" disabled
+                title="Download the visible trades for this session">Download CSV</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>

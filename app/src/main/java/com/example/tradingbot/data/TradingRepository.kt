@@ -15,38 +15,44 @@ class TradingRepository(context: Context) {
     private val prefs = context.getSharedPreferences("trading_bot_prefs", Context.MODE_PRIVATE)
 
     private val _botConfig = MutableStateFlow(prefs.readConfig())
-    private val _balance = MutableStateFlow(prefs.amount(BALANCE_KEY, _botConfig.value.initialDeposit))
+    private val _balance = MutableStateFlow(0.0)
     private val _trades = MutableStateFlow<List<Trade>>(emptyList())
 
     val botConfig = _botConfig.asStateFlow()
     val balance = _balance.asStateFlow()
     val trades = _trades.asStateFlow()
 
-    // Keep history changes in order if a trade closes while the user clears history.
-    @Synchronized
-    fun loadHistory() {
-        _trades.value = db.getAllTrades()
+    // The terminal serializes account operations on its IO dispatcher.
+    fun restoreAccount(): Int {
+        val deposit = botConfig.value.initialDeposit
+        val saved = prefs.amount(BALANCE_KEY, deposit).takeIf { it.isFinite() && it >= 0.0 } ?: deposit
+        val account = db.restore(saved)
+        _balance.value = account.balance
+        _trades.value = account.history
+        return account.interrupted
     }
 
-    @Synchronized
+    fun openTrade(trade: Trade) = db.openTrade(trade)
+
     fun recordTrade(trade: Trade) {
-        db.insertTrade(trade)
-        updateBalance(balance.value + trade.profitLoss)
-        loadHistory()
+        _balance.value = db.settle(trade)
+        _trades.value = listOf(trade) + trades.value.filterNot { it.id == trade.id }
     }
 
-    @Synchronized
     fun clearHistory() {
-        db.clearAllTrades()
+        db.clearHistory()
         _trades.value = emptyList()
     }
 
-    @Synchronized
-    fun resetBalance(amount: Double) = updateBalance(amount)
-
-    private fun updateBalance(amount: Double) {
-        prefs.edit { putFloat(BALANCE_KEY, amount.toFloat()) }
+    fun resetBalance(amount: Double) {
+        db.resetBalance(amount)
         _balance.value = amount
+    }
+
+    fun close() = db.close()
+
+    fun reloadSettings() {
+        _botConfig.value = prefs.readConfig()
     }
 
     fun updateConfig(config: BotConfig) {
@@ -70,9 +76,9 @@ class TradingRepository(context: Context) {
     }
 }
 
-// Existing installations store decimal preferences as floats.
+// Use the decimal text of legacy floats so 2.2 stays 2.2 at a stake limit.
 private fun SharedPreferences.amount(key: String, default: Double): Double =
-    getFloat(key, default.toFloat()).toDouble()
+    getFloat(key, default.toFloat()).toString().toDouble()
 
 private fun SharedPreferences.readConfig(): BotConfig {
     val defaults = BotConfig()
