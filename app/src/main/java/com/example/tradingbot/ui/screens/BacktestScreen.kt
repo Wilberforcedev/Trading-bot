@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,19 +45,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.tradingbot.model.BacktestSummary
+import com.example.tradingbot.model.BotConfig
+import com.example.tradingbot.model.StrategyType
 import com.example.tradingbot.ui.MainViewModel
+import com.example.tradingbot.ui.components.BatchSummary
+import com.example.tradingbot.ui.components.DatasetResult
 import com.example.tradingbot.ui.components.NumberChoices
 import com.example.tradingbot.ui.components.SectionTitle
-import com.example.tradingbot.ui.components.StatItem
 import com.example.tradingbot.ui.components.StrategySelector
 import com.example.tradingbot.ui.components.TradingCard
-import com.example.tradingbot.ui.signedMoney
+import com.example.tradingbot.ui.components.backtestReport
+import com.example.tradingbot.ui.money
 import com.example.tradingbot.ui.theme.AccentCyan
 import com.example.tradingbot.ui.theme.AccentGold
 import com.example.tradingbot.ui.theme.BorderStroke
@@ -71,13 +72,16 @@ import com.example.tradingbot.ui.theme.TextMuted
 import com.example.tradingbot.ui.theme.TextPrimary
 import com.example.tradingbot.ui.theme.TextSecondary
 import java.util.Locale
-
-private const val WIN_RATE_HIGHLIGHT = 55.0
+import kotlin.math.roundToInt
 
 @Composable
 fun BacktestScreen(viewModel: MainViewModel) {
     val result by viewModel.backtestResult.collectAsState()
     val batch by viewModel.batchBacktestResults.collectAsState()
+    val settings by viewModel.lastBacktestSettings.collectAsState()
+    val error by viewModel.backtestError.collectAsState()
+    var expandedFile by rememberSaveable(batch) { mutableStateOf<String?>(null) }
+    var showTrades by rememberSaveable(result, batch, expandedFile) { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
@@ -85,12 +89,35 @@ fun BacktestScreen(viewModel: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "settings") { BacktestForm(viewModel) }
+        error?.let { message ->
+            item(key = "error") {
+                Text(message, modifier = Modifier.testTag("backtest_error"), color = LossRed, fontSize = 13.sp)
+            }
+        }
+        settings?.let { description ->
+            item(key = "run-settings") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SectionTitle("SETTINGS USED")
+                    Text(description, fontSize = 12.sp, color = TextSecondary)
+                }
+            }
+        }
         result?.let { summary ->
-            item(key = "report") { BacktestResultCard(summary) }
+            backtestReport(summary, showTrades) { showTrades = !showTrades }
         }
         if (batch.isNotEmpty()) {
             item(key = "batch") { BatchSummary(batch) }
-            items(batch, key = { it.fileName }) { DatasetResult(it) }
+            batch.forEach { summary ->
+                val expanded = summary.fileName == expandedFile
+                item(key = summary.fileName) {
+                    DatasetResult(summary, expanded) {
+                        expandedFile = if (expanded) null else summary.fileName
+                    }
+                }
+                if (expanded) {
+                    backtestReport(summary, showTrades) { showTrades = !showTrades }
+                }
+            }
         }
     }
 }
@@ -100,6 +127,7 @@ private fun BacktestForm(viewModel: MainViewModel) {
     val datasets by viewModel.availableDatasets.collectAsState()
     val selected by viewModel.selectedDataset.collectAsState()
     val running by viewModel.isBacktesting.collectAsState()
+    val progress by viewModel.backtestProgress.collectAsState()
     val config by viewModel.botConfig.collectAsState()
 
     var strategy by rememberSaveable { mutableStateOf(config.strategy) }
@@ -107,6 +135,7 @@ private fun BacktestForm(viewModel: MainViewModel) {
     var slow by rememberSaveable { mutableIntStateOf(config.slowSmaPeriod) }
     var expiry by rememberSaveable { mutableIntStateOf(1) }
     var martingale by rememberSaveable { mutableStateOf(true) }
+    val invalidPeriods = strategy == StrategyType.SMA_CROSSOVER && fast >= slow
 
     TradingCard {
         SectionTitle("HISTORICAL DATA BACKTESTER")
@@ -129,13 +158,15 @@ private fun BacktestForm(viewModel: MainViewModel) {
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column {
-                Text("Fast SMA ($fast)", fontSize = 10.sp, color = TextMuted)
-                NumberChoices(listOf(3, 5, 8), fast, AccentGold) { fast = it }
-            }
-            Column {
-                Text("Slow SMA ($slow)", fontSize = 10.sp, color = TextMuted)
-                NumberChoices(listOf(8, 14, 50), slow, AccentCyan) { slow = it }
+            if (strategy == StrategyType.SMA_CROSSOVER) {
+                Column {
+                    Text("Fast SMA ($fast)", fontSize = 10.sp, color = TextMuted)
+                    NumberChoices(listOf(3, 5, 8), fast, AccentGold) { fast = it }
+                }
+                Column {
+                    Text("Slow SMA ($slow)", fontSize = 10.sp, color = TextMuted)
+                    NumberChoices(listOf(8, 14, 50), slow, AccentCyan) { slow = it }
+                }
             }
             Column {
                 Text("Expiry", fontSize = 10.sp, color = TextMuted)
@@ -143,26 +174,47 @@ private fun BacktestForm(viewModel: MainViewModel) {
             }
         }
 
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (invalidPeriods) {
+            Text("Choose a fast SMA shorter than the slow SMA.", fontSize = 12.sp, color = LossRed)
+        }
+        if (strategy == StrategyType.ML_ENSEMBLE) {
             Text(
-                text = "Simulate Martingale (%.1f×)".format(Locale.US, config.martingaleMultiplier),
-                modifier = Modifier.weight(1f),
+                text = "Minimum indicator score · ${(config.mlThreshold * 100).roundToInt()}%",
+                modifier = Modifier.padding(top = 8.dp),
                 fontSize = 12.sp,
-                color = TextPrimary
-            )
-            Switch(
-                checked = martingale,
-                onCheckedChange = { martingale = it },
-                colors = SwitchDefaults.colors(checkedThumbColor = ProfitGreen)
+                color = TextSecondary
             )
         }
+        MartingaleOption(config, martingale) { martingale = it }
 
-        RunButtons(
-            running = running,
-            hasSelection = selected.isNotEmpty(),
-            datasetCount = datasets.size,
-            onRun = { viewModel.runBacktest(selected, strategy, fast, slow, expiry, martingale) },
-            onBatch = { viewModel.runBacktest(null, strategy, fast, slow, expiry, martingale) }
+        if (running) {
+            RunProgress(progress, viewModel::cancelBacktest)
+        } else {
+            RunButtons(selected, datasets.size, valid = !invalidPeriods) { file ->
+                viewModel.runBacktest(file, strategy, fast, slow, expiry, martingale)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MartingaleOption(config: BotConfig, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val stake = money(config.baseStake)
+    val detail = if (enabled) {
+        val factor = "%.1f×".format(Locale.US, config.martingaleMultiplier)
+        "Base $stake · $factor · Up to ${config.maxMartingaleSteps} steps"
+    } else {
+        "Fixed stake $stake"
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+            Text("Simulate Martingale", fontSize = 12.sp, color = TextPrimary)
+            Text(detail, fontSize = 11.sp, color = TextSecondary)
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = ProfitGreen)
         )
     }
 }
@@ -212,19 +264,28 @@ private fun DatasetPicker(datasets: List<String>, selected: String, onSelect: (S
 }
 
 @Composable
-private fun RunButtons(
-    running: Boolean,
-    hasSelection: Boolean,
-    datasetCount: Int,
-    onRun: () -> Unit,
-    onBatch: () -> Unit
-) {
+private fun RunProgress(progress: Float, onCancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text("Running · ${(progress * 100).roundToInt()}%", fontSize = 12.sp, color = TextSecondary)
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        }
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.testTag("cancel_backtest_button"),
+            shape = RoundedCornerShape(10.dp)
+        ) { Text("Cancel") }
+    }
+}
+
+@Composable
+private fun RunButtons(selected: String, datasetCount: Int, valid: Boolean, onRun: (String?) -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val buttonSize = Modifier.weight(1f).heightIn(min = 44.dp)
         Button(
-            onClick = onRun,
-            enabled = !running && hasSelection,
+            onClick = { onRun(selected) },
+            enabled = valid && selected.isNotEmpty(),
             colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
             shape = shape,
             modifier = buttonSize.testTag("run_backtest_button"),
@@ -235,8 +296,8 @@ private fun RunButtons(
             Text("Run Dataset", fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         OutlinedButton(
-            onClick = onBatch,
-            enabled = !running && datasetCount > 0,
+            onClick = { onRun(null) },
+            enabled = valid && datasetCount > 0,
             shape = shape,
             modifier = buttonSize.testTag("run_batch_backtest_button"),
             contentPadding = PaddingValues(8.dp)
@@ -244,134 +305,4 @@ private fun RunButtons(
             Text("Batch (All $datasetCount)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }
-    if (running) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-    }
 }
-
-@Composable
-private fun BatchSummary(results: List<BacktestSummary>) {
-    val orders = results.sumOf { it.totalOrders }
-    val wins = results.sumOf { it.wins }
-    val losses = results.sumOf { it.losses }
-    val draws = results.sumOf { it.draws }
-    val profit = results.sumOf { it.netProfit }
-    val winRate = if (orders == 0) 0.0 else 100.0 * wins / orders
-
-    TradingCard {
-        SectionTitle("BATCH BACKTEST SUMMARY (${results.size} DATASETS)")
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column {
-                Text("OVERALL WIN RATE", fontSize = 10.sp, color = TextMuted)
-                Text(
-                    text = "%.2f%%".format(Locale.US, winRate),
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (winRate >= WIN_RATE_HIGHLIGHT) ProfitGreen else AccentGold
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("SIMULATED PROFIT", fontSize = 10.sp, color = TextMuted)
-                Text(
-                    text = signedMoney(profit),
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = profitColor(profit)
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Orders $orders · Wins $wins · Losses $losses · Draws $draws",
-            fontSize = 11.sp,
-            color = TextSecondary
-        )
-    }
-}
-
-@Composable
-private fun DatasetResult(summary: BacktestSummary) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SurfaceElevated, RoundedCornerShape(10.dp))
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(summary.symbol, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-            Text(summary.fileName, fontSize = 10.sp, color = TextMuted)
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = "${summary.winRateLabel} (${summary.wins}W / ${summary.losses}L)",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (summary.winRate >= WIN_RATE_HIGHLIGHT) ProfitGreen else TextPrimary
-            )
-            Text(
-                text = signedMoney(summary.netProfit),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = profitColor(summary.netProfit)
-            )
-        }
-    }
-}
-
-@Composable
-private fun BacktestResultCard(result: BacktestSummary) {
-    val highlighted = result.winRate >= WIN_RATE_HIGHLIGHT
-    val badgeColor = if (highlighted) ProfitGreen else LossRed
-    TradingCard(borderColor = if (highlighted) ProfitGreen.copy(alpha = 0.5f) else BorderStroke) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                SectionTitle("BACKTEST REPORT")
-                Text(
-                    text = "${result.symbol} · ${result.fileName}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
-            }
-            Text(
-                text = "${result.winRateLabel} WIN",
-                modifier = Modifier
-                    .background(badgeColor.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = badgeColor
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        LinearProgressIndicator(
-            progress = { (result.winRate / 100).toFloat().coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-            color = if (highlighted) ProfitGreen else AccentGold,
-            trackColor = SurfaceVariantDark
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-        ) {
-            StatItem("Orders", result.totalOrders.toString())
-            StatItem("Wins", result.wins.toString(), ProfitGreen)
-            StatItem("Draws", result.draws.toString(), TextSecondary)
-            StatItem("Losses", result.losses.toString(), LossRed)
-            StatItem("Net Profit", signedMoney(result.netProfit), profitColor(result.netProfit))
-        }
-    }
-}
-
-private val BacktestSummary.winRateLabel: String
-    get() = "%.1f%%".format(Locale.US, winRate)
-
-private fun profitColor(profit: Double): Color = if (profit >= 0) ProfitGreen else LossRed

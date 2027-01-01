@@ -3,6 +3,7 @@ package com.example.tradingbot.engine
 import android.content.Context
 import com.example.tradingbot.data.TradingRepository
 import com.example.tradingbot.indicators.TechnicalIndicators
+import com.example.tradingbot.model.BotConfig
 import com.example.tradingbot.model.Candle
 import com.example.tradingbot.model.IndicatorValues
 import com.example.tradingbot.model.MarketSymbol
@@ -46,6 +47,8 @@ class LiveTradingEngine(
     private val _isBotRunning = MutableStateFlow(false)
     val isBotRunning = _isBotRunning.asStateFlow()
 
+    private var plan = StakePlan(config)
+    private var resetDuringTrade = false
     private val _currentStake = MutableStateFlow(config.baseStake)
     val currentStake = _currentStake.asStateFlow()
 
@@ -72,6 +75,16 @@ class LiveTradingEngine(
                 repository.recordTrade(settled)
                 finishTrade(settled)
             }
+        }
+    }
+
+    @Synchronized
+    fun updateConfig(settings: BotConfig) {
+        repository.updateConfig(settings)
+        val updated = StakePlan(settings)
+        if (plan != updated) {
+            plan = updated
+            resetMartingale()
         }
     }
 
@@ -203,37 +216,32 @@ class LiveTradingEngine(
 
     @Synchronized
     private fun finishTrade(trade: Trade) {
-        val settings = config
-        when (trade.status) {
-            TradeStatus.WON -> {
-                setStake(1, settings.baseStake)
-                log("${trade.type} won +${money(trade.profitLoss)}. Back to step 1.")
-            }
-            TradeStatus.LOST -> {
-                val nextStep = martingaleStep.value + 1
-                if (nextStep <= settings.maxMartingaleSteps) {
-                    setStake(nextStep, currentStake.value * settings.martingaleMultiplier)
-                } else {
-                    setStake(1, settings.baseStake)
-                }
-                val next = "Step ${martingaleStep.value} at ${money(currentStake.value)}"
-                log("${trade.type} lost -${money(trade.stake)}. $next.")
-            }
-            TradeStatus.DRAW -> log("${trade.type} ended in a draw. Stake returned.")
+        // A reset changes the next stake, never the amount on an existing order.
+        if (!resetDuringTrade) {
+            val placed = Stake(trade.stake, trade.martingaleStep)
+            setStake(plan.next(placed, trade.status, repository.balance.value))
+        }
+        resetDuringTrade = false
+        val result = when (trade.status) {
+            TradeStatus.WON -> "won +${money(trade.profitLoss)}"
+            TradeStatus.LOST -> "lost -${money(trade.stake)}"
+            TradeStatus.DRAW -> "ended in a draw"
             TradeStatus.ACTIVE -> error("Cannot settle an open trade")
         }
+        log("${trade.type} $result. Step ${martingaleStep.value} at ${money(currentStake.value)}.")
         _activeTrades.value = emptyList()
     }
 
     @Synchronized
     fun resetMartingale() {
-        setStake(1, config.baseStake)
+        resetDuringTrade = activeTrades.value.isNotEmpty()
+        setStake(plan.first)
         log("Martingale reset to step 1 (${money(currentStake.value)})")
     }
 
-    private fun setStake(step: Int, amount: Double) {
-        _martingaleStep.value = step
-        _currentStake.value = amount
+    private fun setStake(stake: Stake) {
+        _martingaleStep.value = stake.step
+        _currentStake.value = stake.amount
     }
 
     private fun money(amount: Double) = "$" + "%.2f".format(Locale.US, amount)

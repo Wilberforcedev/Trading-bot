@@ -4,14 +4,29 @@ Use Python 3.10–3.12 and run the commands below from `Sharon_trading_bot`.
 
 ## Offline replay
 
+The following commands use only the Python standard library.
+
 ```sh
 python test_on_historical_data.py
+python test_on_historical_data.py --expiry 2 --csv replay_trades.csv
+python replay_report.py
 python -m unittest discover
 ```
 
-Both commands use only the standard library. The report reads the one-minute files in `data_1m` by position. Two older headers label the close as the high, but their rows use the same order as the other exports.
+Open `Sharon_Replay.html` in a browser to explore the 25 bundled datasets. Change the expiry, pick a session and select a trade in the log or on the chart. The summary covers all files at that expiry. The outcome filter applies to the selected session. The file includes all the data it displays.
 
-The replay retains the original scoring for comparison with previous runs. It counts a lower expiry as a CALL win and a higher expiry as a PUT win. An order on the final candle expires against the first candle in the file. These conventions differ from the Android simulator. Do not use this report to estimate returns.
+- `--expiry` accepts 1, 2 or 3 minutes and defaults to 1.
+- `--csv PATH` writes one row per settled trade. Entry and expiry times are Unix seconds in UTC.
+- `python replay_report.py another_run.html` writes the interactive report to a new file. Both exports refuse to overwrite files or write inside the input directory.
+- `python test_on_historical_data.py --legacy` reproduces the original one-minute summary. It keeps the original warm-up, reversed scoring and wraparound to the first candle for a final entry. Run this option on its own when checking older reports.
+
+### How a trade is counted
+
+Each file starts a fresh session. The replay reads columns by name and corrects the two mislabelled 2 February headers for AUD/CAD OTC and AUD/CHF OTC in memory. It checks that timestamps are one minute apart. The bundled CSV files stay unchanged.
+
+The strategy needs at least 40 candles and can first enter at candle 36. It compares the 3-period and 8-period simple moving averages. A crossover must move strictly from one side to the other, with the last three closing prices moving in the same direction. Equal averages alone never trigger an order.
+
+A rising price wins a CALL and a falling price wins a PUT. A tie counts as a draw. The strategy can enter again on the expiry candle. It skips signals without enough data to settle. Win rate is wins divided by all completed trades, including draws. The replay does not calculate financial returns.
 
 ## Browser demos
 

@@ -153,13 +153,15 @@ private fun StrategyGuide() {
                 fontSize = 12.sp, color = TextSecondary
             )
             Text(
-                "The terminal starts again at the base stake after a win or the last step. " +
-                    "A loss increases the next stake until that limit. A draw keeps the same stake.",
+                "A win resets the stake. A draw keeps it unchanged. After a loss, the simulator " +
+                    "resets if you reach the last step or the increase would take more than half " +
+                    "your remaining balance. Saving a new stake, multiplier or step limit restarts " +
+                    "the sequence for the next order.",
                 fontSize = 12.sp, color = TextSecondary
             )
             Text(
                 "The indicator score combines the Awesome Oscillator, Parabolic SAR, CCI and MACD. " +
-                    "The slider sets the minimum score for an automated signal in the terminal.",
+                    "The slider sets the minimum score for the terminal and backtests.",
                 fontSize = 12.sp, color = TextSecondary
             )
         }

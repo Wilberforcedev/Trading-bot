@@ -4,6 +4,7 @@ import com.example.tradingbot.model.Candle
 import com.example.tradingbot.model.IndicatorValues
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
+import java.math.BigDecimal
 import kotlin.math.abs
 
 object TechnicalIndicators {
@@ -159,27 +160,40 @@ object TechnicalIndicators {
 
         return when (strategy) {
             StrategyType.PRICE_ACTION_TREND -> candles.indices.map { momentum(candles, it) }
-            StrategyType.SMA_CROSSOVER -> {
-                val fast = calculateSMA(candles, fastPeriod)
-                val slow = calculateSMA(candles, slowPeriod)
-                candles.indices.map { index ->
-                    val direction = momentum(candles, index) ?: return@map null
-                    val previousFast = fast[index - 1] ?: return@map null
-                    val previousSlow = slow[index - 1] ?: return@map null
-                    val currentFast = fast[index] ?: return@map null
-                    val currentSlow = slow[index] ?: return@map null
-                    val crossed = when (direction) {
-                        SignalType.CALL -> previousFast < previousSlow && currentFast > currentSlow
-                        SignalType.PUT -> previousFast > previousSlow && currentFast < currentSlow
-                    }
-                    if (crossed) direction else null
-                }
-            }
+            StrategyType.SMA_CROSSOVER -> crossoverSignals(candles, fastPeriod, slowPeriod)
             StrategyType.ML_ENSEMBLE -> {
                 val ensemble = Ensemble(candles)
                 candles.indices.map { index ->
                     if (index + 1 < MIN_SIGNAL_CANDLES) null else ensemble.at(index).ensembleSignal(mlThreshold)
                 }
+            }
+        }
+    }
+
+    private fun crossoverSignals(candles: List<Candle>, fast: Int, slow: Int): List<SignalType?> {
+        require(fast > 0 && slow > 0)
+        val totals = candles.runningFold(BigDecimal.ZERO) { sum, candle ->
+            sum + BigDecimal.valueOf(candle.close)
+        }
+        val fastSize = fast.toBigDecimal()
+        val slowSize = slow.toBigDecimal()
+
+        // Compare the averages without dividing. A rounding error at a tie can look like a cross.
+        fun compareAverages(end: Int): Int {
+            val fastSum = totals[end] - totals[end - fast]
+            val slowSum = totals[end] - totals[end - slow]
+            return (fastSum * slowSize).compareTo(slowSum * fastSize)
+        }
+
+        return candles.indices.map { index ->
+            if (index < maxOf(fast, slow)) return@map null
+            val direction = momentum(candles, index) ?: return@map null
+            val previous = compareAverages(index)
+            val current = compareAverages(index + 1)
+            when {
+                direction == SignalType.CALL && previous < 0 && current > 0 -> direction
+                direction == SignalType.PUT && previous > 0 && current < 0 -> direction
+                else -> null
             }
         }
     }

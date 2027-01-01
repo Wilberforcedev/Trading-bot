@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <title>Sharon · Strategy replay</title>
+  <style>/* styles */</style>
+</head>
+<body>
+  <header>
+    <div class="wrap brand">
+      <svg width="29" height="29" viewBox="0 0 30 30" aria-hidden="true">
+        <path d="M5 6v21M15 3v19M25 2v22" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M5 13v10M15 8v8M25 5v13" stroke="currentColor" stroke-width="6"/>
+      </svg>
+      <strong>SHARON</strong><span class="divider"></span><span>Strategy replay</span>
+      <span class="offline">Offline</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="toolbar">
+      <div>
+        <h1>Moving average crossover</h1>
+        <p>3 and 8 periods · 1-minute candles · All times in UTC</p>
+      </div>
+      <div class="choice">
+        <span>Expiry</span>
+        <div class="segments" role="group" aria-label="Trade expiry">
+          <button data-expiry="1" aria-pressed="true">1 min</button>
+          <button data-expiry="2" aria-pressed="false">2 min</button>
+          <button data-expiry="3" aria-pressed="false">3 min</button>
+        </div>
+      </div>
+    </section>
+    <section class="panel overview" aria-label="All datasets" aria-live="polite">
+      <div><span>All trades</span><b id="total"></b></div>
+      <div><span>Win rate</span><b id="rate"></b></div>
+      <div><span>Wins</span><b id="wins" class="won"></b></div>
+      <div><span>Losses</span><b id="losses" class="lost"></b></div>
+      <div><span>Draws</span><b id="draws"></b></div>
+      <div class="distribution"><span>Outcome mix</span><div id="mix"></div></div>
+    </section>
+    <section class="workspace">
+      <aside class="panel">
+        <div class="rail-heading"><h2>Datasets</h2><span id="file-count"></span></div>
+        <input type="search" id="search" placeholder="Search pair or date" aria-label="Search datasets">
+        <div id="markets" role="group" aria-label="Datasets"></div>
+        <select id="mobile-market" aria-label="Select dataset"></select>
+      </aside>
+      <div class="detail">
+        <section class="panel chart">
+          <div class="row chart-head">
+            <div><h2 id="symbol"></h2><p id="session"></p></div>
+            <div class="legend"><span>SMA 3</span><span>SMA 8</span></div>
+          </div>
+          <canvas id="plot" aria-label="Closing prices and moving averages. Select a marker to inspect a trade."></canvas>
+          <div id="inspection" class="row">
+            <div aria-live="polite" id="selection"></div>
+            <div class="steps">
+              <button id="previous" aria-label="Previous trade">←</button>
+              <button id="next" aria-label="Next trade">→</button>
+            </div>
+          </div>
+        </section>
+        <section class="panel log">
+          <div class="row">
+            <h2>Trade log <span id="log-count"></span></h2>
+            <select id="filter" aria-label="Filter by outcome">
+              <option value="">All outcomes</option>
+              <option value="WON">Wins</option>
+              <option value="LOST">Losses</option>
+              <option value="DRAW">Draws</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Trade</th><th>Entry</th><th>Expiry</th><th>Entry price</th><th>Exit price</th><th>Result</th></tr></thead>
+              <tbody id="orders"></tbody>
+            </table>
+          </div>
+          <p id="empty" hidden>No trades match this filter.</p>
+        </section>
+      </div>
+    </section>
+    <footer>Each file is replayed independently. The price must rise for a CALL to win and fall for a PUT to win. Draws count towards total trades. Win rate alone does not measure profit.</footer>
+  </main>
+  <script id="samples" type="application/json"><!-- samples --></script>
+  <script>/* script */</script>
+</body>
+</html>

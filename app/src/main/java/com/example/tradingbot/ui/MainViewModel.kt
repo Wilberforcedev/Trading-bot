@@ -12,10 +12,12 @@ import com.example.tradingbot.model.MarketSymbol
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = TradingRepository(application)
@@ -40,12 +42,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _backtestResult = MutableStateFlow<BacktestSummary?>(null)
     private val _batchBacktestResults = MutableStateFlow<List<BacktestSummary>>(emptyList())
     private val _isBacktesting = MutableStateFlow(false)
+    private val _backtestError = MutableStateFlow<String?>(null)
+    private val _backtestProgress = MutableStateFlow(0f)
+    private val _lastBacktestSettings = MutableStateFlow<String?>(null)
+    private var backtestJob: Job? = null
 
     val availableDatasets = _availableDatasets.asStateFlow()
     val selectedDataset = _selectedDataset.asStateFlow()
     val backtestResult = _backtestResult.asStateFlow()
     val batchBacktestResults = _batchBacktestResults.asStateFlow()
     val isBacktesting = _isBacktesting.asStateFlow()
+    val backtestError = _backtestError.asStateFlow()
+    val backtestProgress = _backtestProgress.asStateFlow()
+    val lastBacktestSettings = _lastBacktestSettings.asStateFlow()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -61,7 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSimulationSpeed(speed: Int) = terminal.setSimulationSpeed(speed)
     fun executeManualTrade(signal: SignalType) = terminal.executeManualTrade(signal)
     fun resetMartingale() = terminal.resetMartingale()
-    fun updateConfig(config: BotConfig) = repository.updateConfig(config)
+    fun updateConfig(config: BotConfig) = terminal.updateConfig(config)
 
     fun setSymbol(symbol: MarketSymbol) {
         if (terminal.setSymbol(symbol)) {
@@ -94,43 +103,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val files = if (fileName == null) availableDatasets.value else listOf(fileName)
         if (files.isEmpty() || !_isBacktesting.compareAndSet(false, true)) return
 
-        val settings = botConfig.value
-        if (fileName == null) {
-            _batchBacktestResults.value = emptyList()
-        } else {
-            _backtestResult.value = null
-        }
+        val request = BacktestRequest(
+            config = botConfig.value.copy(
+                strategy = strategy,
+                fastSmaPeriod = fastPeriod,
+                slowSmaPeriod = slowPeriod
+            ),
+            expiration = expiration,
+            useMartingale = useMartingale
+        )
+        _backtestResult.value = null
+        _batchBacktestResults.value = emptyList()
+        _lastBacktestSettings.value = null
+        _backtestError.value = null
+        _backtestProgress.value = 0f
 
-        viewModelScope.launch(Dispatchers.Default) {
+        backtestJob = viewModelScope.launch {
             try {
-                val results = files.mapNotNull { file ->
+                val results = files.mapIndexed { index, file ->
                     ensureActive()
-                    val candles = BacktestEngine.loadCandlesFromAsset(getApplication(), file)
-                    if (fileName == null && candles.size < BacktestEngine.MIN_CANDLES) {
-                        return@mapNotNull null
+                    val candles = withContext(Dispatchers.IO) {
+                        BacktestEngine.loadCandlesFromAsset(getApplication(), file)
                     }
-                    BacktestEngine.runBacktest(
-                        fileName = file,
-                        candles = candles,
-                        strategy = strategy,
-                        fastPeriod = fastPeriod,
-                        slowPeriod = slowPeriod,
-                        expirationCandles = expiration,
-                        payoutRate = settings.payoutPercentage,
-                        baseStake = settings.baseStake,
-                        useMartingale = useMartingale,
-                        martingaleMultiplier = settings.martingaleMultiplier,
-                        initialDeposit = settings.initialDeposit
-                    )
+                    val result = withContext(Dispatchers.Default) { request.replay(file, candles) }
+                    _backtestProgress.value = (index + 1f) / files.size
+                    result
                 }
+                // Publish only complete runs so cancellation cannot leave a partial batch report.
+                _lastBacktestSettings.value = request.description()
                 if (fileName == null) {
                     _batchBacktestResults.value = results
                 } else {
-                    _backtestResult.value = results.singleOrNull()
+                    _backtestResult.value = results.single()
                 }
+            } catch (error: IllegalArgumentException) {
+                _backtestError.value = error.message ?: "Check the backtest settings and try again."
             } finally {
                 _isBacktesting.value = false
             }
         }
+    }
+
+    fun cancelBacktest() {
+        if (!isBacktesting.value) return
+        backtestJob?.cancel()
+        _backtestProgress.value = 0f
     }
 }

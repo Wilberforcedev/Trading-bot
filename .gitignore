@@ -17,3 +17,7 @@ __pycache__/
 # Local settings and browser profiles
 .env
 chromedriver*
+
+# Offline replay output
+Sharon_Replay.html
+replay_trades.csv

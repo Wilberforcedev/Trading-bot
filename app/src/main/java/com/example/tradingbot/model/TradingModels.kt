@@ -109,6 +109,20 @@ data class IndicatorValues(
     }
 }
 
+// CSV timestamps use Unix seconds. The terminal's Trade timestamps use milliseconds.
+data class BacktestTrade(
+    val entryTime: Long,
+    val expiryTime: Long,
+    val type: SignalType,
+    val entryPrice: Double,
+    val closePrice: Double,
+    val stake: Double,
+    val profitLoss: Double,
+    val balanceAfter: Double,
+    val status: TradeStatus,
+    val martingaleStep: Int
+)
+
 data class BacktestSummary(
     val fileName: String,
     val symbol: String,
@@ -118,5 +132,8 @@ data class BacktestSummary(
     val losses: Int,
     val winRate: Double,
     val netProfit: Double,
-    val simulatedBalance: Double
+    val simulatedBalance: Double,
+    val maxDrawdown: Double = 0.0,
+    val longestLossStreak: Int = 0,
+    val trades: List<BacktestTrade> = emptyList()
 )

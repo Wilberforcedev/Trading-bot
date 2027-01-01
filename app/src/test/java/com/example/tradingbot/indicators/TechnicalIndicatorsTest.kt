@@ -55,6 +55,21 @@ class TechnicalIndicatorsTest {
     }
 
     @Test
+    fun touchingTheSlowAverageIsNotACrossover() {
+        // At the penultimate close in these samples the 3- and 8-period means are equal.
+        val audCad = candles(
+            0.87702, 0.87696, 0.87683, 0.87686, 0.87682,
+            0.87688, 0.87695, 0.87687, 0.87679, 0.87677
+        )
+        val eurCad = candles(
+            1.45168, 1.45170, 1.45170, 1.45127, 1.45130,
+            1.45158, 1.45154, 1.45144, 1.45155, 1.45165
+        )
+        assertNull(TechnicalIndicators.evaluateSignal(StrategyType.SMA_CROSSOVER, audCad))
+        assertNull(TechnicalIndicators.evaluateSignal(StrategyType.SMA_CROSSOVER, eurCad))
+    }
+
+    @Test
     fun ensembleAppliesThresholdToNormalizedVotes() {
         val flat = List(40) { Candle(it.toLong(), 1.0, 1.0, 1.0, 1.0) }
         val score = TechnicalIndicators.computeIndicators(flat)

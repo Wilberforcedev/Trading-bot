@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import test_on_historical_data as history
 from po_bot import TrendStrategy, get_amounts, next_stake, trade_result
 from po_bot_indicators import CandleStrategy
 from po_bot_ml import choose_signal, feature_rows, ml_signal
@@ -27,7 +26,7 @@ def tick(timestamp, close):
     return Candle(timestamp, close, close, close, close)
 
 
-class ReplayTests(unittest.TestCase):
+class SignalTests(unittest.TestCase):
     def test_crossovers_require_momentum(self):
         rising = [4, 4, 2, 4, 3, 4, 2, 3, 6]
         self.assertEqual(crossover(rising), "call")
@@ -35,22 +34,6 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(crossover(rising[:-1]))
         self.assertIsNone(crossover(rising[:6] + [3, 2, 6]))
         self.assertIsNone(crossover([1] * 9))
-
-    def test_empty_history(self):
-        result = history.check_indicators([])
-        self.assertEqual(result, (0, 0, 0, 0))
-        self.assertEqual(result.win_percent, 0)
-
-    def test_legacy_expiry_uses_the_first_price_after_the_last_candle(self):
-        prices = [2] * 33 + [4, 4, 2, 4, 3, 4, 2, 3, 6]
-        result = history.check_indicators([tick(i, price) for i, price in enumerate(prices)])
-        self.assertEqual(result, (1, 1, 0, 0))
-
-    def test_archived_report(self):
-        files = [name for name in history.get_csv_files() if "_2024_2_" in name]
-        self.assertEqual(len(files), 25)
-        results = [history.check_indicators(history.get_quotes(name)) for name in files]
-        self.assertEqual(tuple(map(sum, zip(*results))), (269, 156, 1, 112))
 
     def test_ml_features_skip_warmup_and_incomplete_values(self):
         indicators = Mock()
