@@ -2,10 +2,12 @@ package com.example.tradingbot.engine
 
 import com.example.tradingbot.model.BacktestTrade
 import com.example.tradingbot.model.Candle
+import com.example.tradingbot.model.EntryBlock
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
 import com.example.tradingbot.model.TradeStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -170,9 +172,71 @@ class BacktestEngineTest {
     }
 
     @Test
+    fun aStakeMayReachTheLossLimitButCannotCrossIt() {
+        fun run(limit: Double) = BacktestEngine.runBacktest(
+            "trend.csv", history, StrategyType.PRICE_ACTION_TREND, stopLoss = limit
+        )
+
+        val blocked = run(9.99)
+        assertEquals(EntryBlock.STAKE_EXCEEDS_LIMIT, blocked.stopReason)
+        assertEquals(0, blocked.totalOrders)
+        assertEquals(1000.0, blocked.simulatedBalance, 0.0)
+
+        val stopped = run(10.0)
+        assertEquals(EntryBlock.LOSS_LIMIT, stopped.stopReason)
+        assertEquals(1, stopped.losses)
+        assertEquals(990.0, stopped.simulatedBalance, 0.0)
+    }
+
+    @Test
+    fun aLossChecksTheNextStakeAgainstTheRemainingAllowance() {
+        val stopped = BacktestEngine.runBacktest(
+            "trend.csv", history, StrategyType.PRICE_ACTION_TREND, stopLoss = 29.99
+        )
+        assertEquals(EntryBlock.STAKE_EXCEEDS_LIMIT, stopped.stopReason)
+        assertEquals(1, stopped.totalOrders)
+        assertEquals(-10.0, stopped.netProfit, 0.0)
+
+        val allowed = BacktestEngine.runBacktest(
+            "trend.csv", history, StrategyType.PRICE_ACTION_TREND, stopLoss = 30.0
+        )
+        assertNull(allowed.stopReason)
+        assertEquals(listOf(10.0, 20.0, 10.0), allowed.trades.map { it.stake })
+    }
+
+    @Test
+    fun profitTargetIsReportedEvenOnTheFinalExpiry() {
+        val rising = candles(List(40) { it + 1.0 })
+        val result = BacktestEngine.runBacktest(
+            "rising.csv", rising, StrategyType.PRICE_ACTION_TREND,
+            initialDeposit = 0.10, baseStake = 0.03, takeProfit = 0.12
+        )
+        assertEquals(4, result.wins)
+        assertEquals(rising.last().timestamp, result.trades.last().expiryTime)
+        assertEquals(EntryBlock.PROFIT_TARGET, result.stopReason)
+        assertEquals(listOf(0.13, 0.16, 0.19, 0.22), result.trades.map { it.balanceAfter })
+        assertEquals(0.12, result.netProfit, 0.0)
+    }
+
+    @Test
+    fun fractionalStakesKeepDrawdownAndProfitInCents() {
+        val result = BacktestEngine.runBacktest(
+            "trend.csv", history, StrategyType.PRICE_ACTION_TREND,
+            initialDeposit = 10.0, baseStake = 0.10, martingaleMultiplier = 2.2, takeProfit = 0.10
+        )
+        assertEquals(listOf(0.10, 0.22), result.trades.map { it.stake })
+        assertEquals(EntryBlock.PROFIT_TARGET, result.stopReason)
+        assertEquals(0.10, result.maxDrawdown, 0.0)
+        assertEquals(0.10, result.netProfit, 0.0)
+        assertEquals(10.10, result.simulatedBalance, 0.0)
+    }
+
+    @Test
     fun skipsOrdersWithoutEnoughHistoryOrFunds() {
         assertEquals(0, replay(5.0).totalOrders)
+        assertEquals(EntryBlock.INSUFFICIENT_BALANCE, replay(5.0).stopReason)
         assertEquals(1, replay(10.0).totalOrders)
+        assertEquals(EntryBlock.INSUFFICIENT_BALANCE, replay(10.0).stopReason)
         val short = BacktestEngine.runBacktest("short.csv", history.dropLast(1))
         assertEquals(0, short.totalOrders)
         assertEquals(1000.0, short.simulatedBalance, 0.0)
@@ -199,6 +263,18 @@ class BacktestEngineTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             BacktestEngine.runBacktest("test.csv", history, baseStake = Double.POSITIVE_INFINITY)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BacktestEngine.runBacktest("test.csv", history, baseStake = 0.009)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BacktestEngine.runBacktest("test.csv", history, initialDeposit = 0.009)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BacktestEngine.runBacktest("test.csv", history, stopLoss = -1.0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BacktestEngine.runBacktest("test.csv", history, takeProfit = Double.NaN)
         }
     }
 }

@@ -5,8 +5,11 @@ import com.example.tradingbot.indicators.TechnicalIndicators
 import com.example.tradingbot.model.BacktestSummary
 import com.example.tradingbot.model.BacktestTrade
 import com.example.tradingbot.model.Candle
+import com.example.tradingbot.model.EntryBlock
 import com.example.tradingbot.model.StrategyType
+import com.example.tradingbot.model.TradeLimits
 import com.example.tradingbot.model.TradeStatus
+import com.example.tradingbot.model.roundMoney
 import java.io.BufferedReader
 import java.io.IOException
 
@@ -107,7 +110,9 @@ object BacktestEngine {
         martingaleMultiplier: Double = 2.0,
         initialDeposit: Double = 1000.0,
         mlThreshold: Float = 0.60f,
-        maxMartingaleSteps: Int = 7
+        maxMartingaleSteps: Int = 7,
+        stopLoss: Double = 0.0,
+        takeProfit: Double = 0.0
     ): BacktestSummary {
         require(fastPeriod > 0 && slowPeriod > 0) { "SMA periods must be positive." }
         require(strategy != StrategyType.SMA_CROSSOVER || fastPeriod < slowPeriod) {
@@ -115,21 +120,23 @@ object BacktestEngine {
         }
         require(expirationCandles > 0) { "Expiry must be at least one candle." }
         require(payoutRate in 0.0..1.0) { "Payout must be between 0% and 100%." }
-        require(initialDeposit.isFinite() && initialDeposit > 0) { "Starting balance must be positive." }
-        require(baseStake.isFinite() && baseStake > 0) { "Base stake must be positive." }
+        require(baseStake.isFinite() && baseStake >= 0.01) { "Base stake must be at least one cent." }
         require(mlThreshold in 0.50f..1.0f) { "Indicator threshold must be between 50% and 100%." }
         require(martingaleMultiplier.isFinite() && martingaleMultiplier >= 1) { "Multiplier must be at least 1." }
         require(maxMartingaleSteps > 0) { "Martingale must have at least one step." }
 
-        if (candles.size < MIN_CANDLES) return summarize(fileName, initialDeposit, emptyList())
+        val limits = TradeLimits(initialDeposit, stopLoss, takeProfit)
+        val startingBalance = roundMoney(initialDeposit)
+        if (candles.size < MIN_CANDLES) return summarize(fileName, startingBalance, emptyList(), null)
 
         val signals = TechnicalIndicators.signals(strategy, candles, fastPeriod, slowPeriod, mlThreshold)
         val trades = mutableListOf<BacktestTrade>()
-        var balance = initialDeposit
+        var balance = startingBalance
         val plan = StakePlan(baseStake, martingaleMultiplier, if (useMartingale) maxMartingaleSteps else 1)
         var stake = plan.first
+        var stopReason = limits.blockReason(balance, stake.amount)
         var index = FIRST_ENTRY
-        while (index < candles.size - expirationCandles && stake.amount <= balance) {
+        while (stopReason == null && index < candles.size - expirationCandles) {
             val signal = signals[index]
             if (signal == null) {
                 index++
@@ -142,8 +149,9 @@ object BacktestEngine {
             val expiry = candles[index]
             val outcome = signal.outcome(entry.close, expiry.close)
             val profit = outcome.profitLoss(stake.amount, payoutRate)
-            balance += profit
-            require(balance.isFinite()) { "The simulated balance exceeds the supported range." }
+            val nextBalance = balance + profit
+            require(nextBalance.isFinite()) { "The simulated balance exceeds the supported range." }
+            balance = roundMoney(nextBalance)
             trades += BacktestTrade(
                 entryTime = entry.timestamp,
                 expiryTime = expiry.timestamp,
@@ -158,14 +166,17 @@ object BacktestEngine {
             )
 
             stake = plan.next(stake, outcome, balance)
+            // The final expiry can reach a limit even when there are no candles left.
+            stopReason = limits.blockReason(balance, stake.amount)
         }
-        return summarize(fileName, initialDeposit, trades)
+        return summarize(fileName, startingBalance, trades, stopReason)
     }
 
     private fun summarize(
         fileName: String,
         initialDeposit: Double,
-        trades: List<BacktestTrade>
+        trades: List<BacktestTrade>,
+        stopReason: EntryBlock?
     ): BacktestSummary {
         var wins = 0
         var losses = 0
@@ -203,11 +214,12 @@ object BacktestEngine {
             draws = draws,
             losses = losses,
             winRate = if (trades.isEmpty()) 0.0 else wins.toDouble() / trades.size * 100,
-            netProfit = balance - initialDeposit,
+            netProfit = roundMoney(balance - initialDeposit),
             simulatedBalance = balance,
-            maxDrawdown = maxDrawdown,
+            maxDrawdown = roundMoney(maxDrawdown),
             longestLossStreak = longestStreak,
-            trades = trades
+            trades = trades,
+            stopReason = stopReason
         )
     }
 }

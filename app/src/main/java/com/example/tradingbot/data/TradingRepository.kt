@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.example.tradingbot.model.BotConfig
 import com.example.tradingbot.model.Trade
+import com.example.tradingbot.model.roundMoney
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -46,7 +47,7 @@ class TradingRepository(context: Context) {
 
     fun resetBalance(amount: Double) {
         db.resetBalance(amount)
-        _balance.value = amount
+        _balance.value = roundMoney(amount)
     }
 
     fun close() = db.close()
@@ -80,10 +81,16 @@ class TradingRepository(context: Context) {
 private fun SharedPreferences.amount(key: String, default: Double): Double =
     getFloat(key, default.toFloat()).toString().toDouble()
 
+private fun SharedPreferences.savedLimit(key: String, default: Double): Double {
+    val value = amount(key, default)
+    return if (value.isFinite() && (value == 0.0 || value >= 0.01)) roundMoney(value) else default
+}
+
 private fun SharedPreferences.readConfig(): BotConfig {
     val defaults = BotConfig()
     return BotConfig(
-        initialDeposit = amount("initialDeposit", defaults.initialDeposit),
+        initialDeposit = amount("initialDeposit", defaults.initialDeposit)
+            .takeIf { it.isFinite() && it >= 0.01 } ?: defaults.initialDeposit,
         baseStake = amount("baseStake", defaults.baseStake),
         martingaleMultiplier = amount("martingaleMultiplier", defaults.martingaleMultiplier),
         maxMartingaleSteps = getInt("maxMartingaleSteps", defaults.maxMartingaleSteps),
@@ -95,7 +102,7 @@ private fun SharedPreferences.readConfig(): BotConfig {
         fastSmaPeriod = getInt("fastSmaPeriod", defaults.fastSmaPeriod),
         slowSmaPeriod = getInt("slowSmaPeriod", defaults.slowSmaPeriod),
         mlThreshold = getFloat("mlThreshold", defaults.mlThreshold),
-        stopLoss = amount("stopLoss", defaults.stopLoss),
-        takeProfit = amount("takeProfit", defaults.takeProfit)
+        stopLoss = savedLimit("stopLoss", defaults.stopLoss),
+        takeProfit = savedLimit("takeProfit", defaults.takeProfit)
     )
 }

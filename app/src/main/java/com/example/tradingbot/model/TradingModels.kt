@@ -20,8 +20,8 @@ enum class TradeStatus {
     CANCELLED;
 
     fun profitLoss(stake: Double, payoutRate: Double): Double = when (this) {
-        WON -> stake * payoutRate
-        LOST -> -stake
+        WON -> multiplyMoney(stake, payoutRate)
+        LOST -> -roundMoney(stake)
         DRAW, ACTIVE, CANCELLED -> 0.0
     }
 }
@@ -136,5 +136,6 @@ data class BacktestSummary(
     val simulatedBalance: Double,
     val maxDrawdown: Double = 0.0,
     val longestLossStreak: Int = 0,
-    val trades: List<BacktestTrade> = emptyList()
+    val trades: List<BacktestTrade> = emptyList(),
+    val stopReason: EntryBlock? = null
 )

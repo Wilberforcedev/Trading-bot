@@ -68,6 +68,52 @@
             </div>
           </div>
         </section>
+        <details class="panel simulation" id="simulation">
+          <summary>Simulate balance <span>Virtual USD · Fixed stake</span></summary>
+          <div class="row">
+            <p>Uses this session in time order, even when the log is filtered. Set a limit to $0 to turn it off.</p>
+            <button id="sim-reset" type="button">Reset inputs</button>
+          </div>
+          <div id="sim-inputs">
+            <label>Starting balance ($)
+              <input id="initialDeposit" type="number" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="1200" required>
+            </label>
+            <label>Fixed stake ($)
+              <input id="baseStake" type="number" min="0.01" max="1000000" step="0.01" inputmode="decimal" value="1" required>
+            </label>
+            <label>Payout (%)
+              <input id="payoutPercent" type="number" min="0" max="100" step="1" inputmode="numeric" value="92" required>
+            </label>
+            <label>Stop loss ($)
+              <input id="stopLoss" type="number" min="0" max="1000000" step="0.01" inputmode="decimal" value="500" required>
+            </label>
+            <label>Profit target ($)
+              <input id="takeProfit" type="number" min="0" max="1000000" step="0.01" inputmode="decimal" value="1000" required>
+            </label>
+          </div>
+          <div aria-live="polite">
+            <dl id="sim-values">
+              <div><dt>End balance</dt><dd id="sim-balance"></dd></div>
+              <div><dt>Net profit</dt><dd id="sim-profit"></dd></div>
+              <div><dt>Max drawdown</dt><dd id="sim-drawdown"></dd></div>
+              <div><dt>Trades taken</dt><dd id="sim-orders"></dd></div>
+            </dl>
+            <p id="sim-status"></p>
+          </div>
+          <figure id="sim-curve" hidden>
+            <figcaption class="row">
+              <strong>Balance after each trade</strong>
+              <button type="button" id="sim-worst">Show largest drop</button>
+            </figcaption>
+            <svg id="sim-plot" viewBox="0 0 600 102" preserveAspectRatio="none" aria-hidden="true">
+              <line id="sim-start" x1="0" x2="600" stroke-dasharray="4 5" />
+              <polyline id="sim-line" fill="none" stroke-width="2" stroke-linejoin="round" />
+              <line id="sim-marker" y1="0" y2="102" />
+            </svg>
+            <input id="sim-step" type="range" min="0" step="1" aria-label="Inspect balance after a trade">
+            <output id="sim-point" for="sim-step"></output>
+          </figure>
+        </details>
         <section class="panel log">
           <div class="row">
             <h2>Trade log <span id="log-count"></span></h2>

@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tradingbot.model.BacktestSummary
 import com.example.tradingbot.model.BacktestTrade
+import com.example.tradingbot.model.EntryBlock
+import com.example.tradingbot.model.roundMoney
 import com.example.tradingbot.ui.money
 import com.example.tradingbot.ui.price
 import com.example.tradingbot.ui.signedMoney
@@ -54,7 +56,8 @@ internal fun BatchSummary(results: List<BacktestSummary>) {
     if (results.isEmpty()) return
     val orders = results.sumOf { it.totalOrders }
     val wins = results.sumOf { it.wins }
-    val profit = results.sumOf { it.netProfit }
+    val profit = roundMoney(results.sumOf { it.netProfit })
+    val stopped = results.count { it.stopReason != null }
     val winRate = if (orders == 0) "—" else "%.2f%%".format(Locale.US, 100.0 * wins / orders)
 
     TradingCard {
@@ -63,6 +66,7 @@ internal fun BatchSummary(results: List<BacktestSummary>) {
         ReportLine("Combined net P&L", signedMoney(profit), profitColor(profit))
         ReportLine("Largest drawdown in one dataset", money(results.maxOf { it.maxDrawdown }), AccentGold)
         ReportLine("Longest loss streak", results.maxOf { it.longestLossStreak }.toString())
+        ReportLine("Datasets stopped by account limits", "$stopped of ${results.size}")
         OrderCounts(orders, wins, results.sumOf { it.draws }, results.sumOf { it.losses })
         Spacer(Modifier.height(12.dp))
         Text(
@@ -92,6 +96,9 @@ internal fun DatasetResult(summary: BacktestSummary, expanded: Boolean, onToggle
         Column(Modifier.weight(1f)) {
             Text(summary.symbol, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
             Text(summary.fileName, fontSize = 11.sp, color = TextSecondary)
+            if (summary.stopReason != null) {
+                Text("Stopped", fontSize = 11.sp, color = AccentGold)
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
@@ -150,6 +157,14 @@ private fun ReportCard(summary: BacktestSummary, showTrades: Boolean, onToggleLo
         if (summary.totalOrders > 0) {
             ReportLine("Win rate", summary.winRateLabel)
             OrderCounts(summary.totalOrders, summary.wins, summary.draws, summary.losses)
+        }
+        summary.stopReason?.let { reason ->
+            Text(
+                text = "Stopped · ${reason.description}",
+                color = if (reason == EntryBlock.PROFIT_TARGET) ProfitGreen else AccentGold,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp).testTag("backtest_stop_reason")
+            )
         }
         Spacer(Modifier.height(12.dp))
         if (summary.trades.isEmpty()) {

@@ -1,5 +1,3 @@
-"use strict";
-
 const byId = id => document.getElementById(id);
 const samples = JSON.parse(byId("samples").textContent);
 const plot = byId("plot");
@@ -97,6 +95,7 @@ function selectMarket(index) {
     button.setAttribute("aria-pressed", Number(button.dataset.market) === index);
   }
   byId("filter").value = "";
+  renderBalance();
   renderDetail();
 }
 
@@ -135,6 +134,86 @@ function renderDetail() {
   }
   byId("orders").closest(".table-wrap").scrollTop = 0;
   inspect(trades[0] || null, false);
+}
+
+const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const stopMessages = {
+  LOSS_LIMIT: "The balance reached the loss limit.",
+  PROFIT_TARGET: "The balance reached the profit target.",
+  STAKE_EXCEEDS_LIMIT: "The next stake would risk more than the remaining loss limit.",
+  INSUFFICIENT_BALANCE: "The remaining balance cannot cover the next stake."
+};
+
+function renderBalance() {
+  const settings = {};
+  for (const field of byId("sim-inputs").querySelectorAll("input")) {
+    settings[field.id] = field.value === "" ? NaN : Number(field.value);
+  }
+
+  const trades = market.trades[expiry];
+  const status = byId("sim-status");
+  const values = byId("sim-values");
+  let result;
+  try {
+    result = simulateBalance(trades, settings);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    values.hidden = true;
+    byId("sim-curve").hidden = true;
+    status.className = "lost";
+    status.textContent = error.message;
+    return;
+  }
+
+  values.hidden = false;
+  byId("sim-balance").textContent = dollars.format(result.balance);
+  const net = byId("sim-profit");
+  net.textContent = dollars.format(result.netProfit);
+  net.className = result.netProfit < 0 ? "lost" : result.netProfit > 0 ? "won" : "";
+  byId("sim-drawdown").textContent = dollars.format(result.maxDrawdown);
+  byId("sim-orders").textContent = result.orders + " of " + trades.length;
+  status.className = "";
+  status.textContent = stopMessages[result.stopReason] || "";
+  drawBalance(result, trades);
+}
+
+function drawBalance({ balances, orders, netProfit, maxDrawdown }, trades) {
+  byId("sim-curve").hidden = orders === 0;
+  if (!orders) return;
+
+  const low = Math.min(...balances);
+  const high = Math.max(...balances);
+  const x = i => 600 * i / orders;
+  const y = price => high === low ? 51 : 7 + 88 * (high - price) / (high - low);
+  const line = byId("sim-line");
+  line.setAttribute("stroke", netProfit < 0 ? colors.LOST : netProfit > 0 ? colors.WON : colors.DRAW);
+  line.setAttribute("points", balances.map((price, i) => x(i) + "," + y(price)).join(" "));
+  for (const key of ["y1", "y2"]) byId("sim-start").setAttribute(key, y(balances[0]));
+
+  let peak = balances[0];
+  const drops = balances.map(balance => {
+    peak = Math.max(peak, balance);
+    return Math.round((peak - balance) * 100) / 100;
+  });
+  const slider = byId("sim-step");
+  slider.max = orders;
+  function show(index) {
+    slider.value = index;
+    const trade = trades[index - 1];
+    const label = index ? "#" + index + " " + trade.direction + " · " + clock(trade.expiry_timestamp) + " UTC" : "Start";
+    const text = label + " · " + dollars.format(balances[index]) + " · Drawdown " + dollars.format(drops[index]);
+    byId("sim-point").textContent = text;
+    slider.setAttribute("aria-valuetext", text);
+    for (const key of ["x1", "x2"]) byId("sim-marker").setAttribute(key, x(index));
+  }
+  slider.oninput = () => show(Number(slider.value));
+  byId("sim-worst").disabled = maxDrawdown === 0;
+  byId("sim-worst").onclick = () => show(drops.indexOf(maxDrawdown));
+  byId("sim-plot").onclick = event => {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    if (width) show(Math.max(0, Math.min(orders, Math.round((event.clientX - left) / width * orders))));
+  };
+  show(orders);
 }
 
 function csvFilename(filename) {
@@ -329,6 +408,11 @@ function step(delta) {
 byId("previous").onclick = () => step(-1);
 byId("next").onclick = () => step(1);
 byId("filter").onchange = renderDetail;
+byId("sim-inputs").oninput = renderBalance;
+byId("sim-reset").onclick = () => {
+  for (const field of byId("sim-inputs").querySelectorAll("input")) field.value = field.defaultValue;
+  renderBalance();
+};
 byId("download-csv").onclick = downloadTrades;
 byId("search").oninput = renderMarkets;
 for (const option of document.querySelectorAll("[data-expiry]")) {
@@ -336,6 +420,7 @@ for (const option of document.querySelectorAll("[data-expiry]")) {
     expiry = Number(option.dataset.expiry);
     renderOverview();
     renderMarkets();
+    renderBalance();
     renderDetail();
   };
 }

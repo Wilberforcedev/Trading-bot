@@ -36,25 +36,32 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tradingbot.model.BotConfig
 import com.example.tradingbot.model.Candle
+import com.example.tradingbot.model.EntryBlock
 import com.example.tradingbot.model.IndicatorValues
 import com.example.tradingbot.model.MarketSymbol
 import com.example.tradingbot.model.MarketSymbols
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
 import com.example.tradingbot.model.Trade
+import com.example.tradingbot.model.TradeLimits
 import com.example.tradingbot.model.TradeStatus
+import com.example.tradingbot.model.roundMoney
 import com.example.tradingbot.ui.MainViewModel
 import com.example.tradingbot.ui.components.NumberChoices
 import com.example.tradingbot.ui.components.SectionTitle
@@ -63,6 +70,7 @@ import com.example.tradingbot.ui.components.TradingCard
 import com.example.tradingbot.ui.components.TradingChart
 import com.example.tradingbot.ui.money
 import com.example.tradingbot.ui.price
+import com.example.tradingbot.ui.signedMoney
 import com.example.tradingbot.ui.theme.AccentCyan
 import com.example.tradingbot.ui.theme.AccentGold
 import com.example.tradingbot.ui.theme.BorderStroke
@@ -93,13 +101,24 @@ fun TerminalScreen(viewModel: MainViewModel) {
     val logs by viewModel.botLogs.collectAsState()
     val market = MarketSymbols.find(config.selectedSymbol)
     val idle = ready && openTrades.isEmpty()
+    val limits = remember(config) { TradeLimits(config) }
+    val warning = if (idle) entryWarning(limits, balance, stake, config.baseStake) else null
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item { AccountHeader(balance.takeIf { ready }, running, step, stake) }
+        item {
+            AccountHeader(
+                balance = balance.takeIf { ready },
+                deposit = config.initialDeposit,
+                limits = limits,
+                running = running,
+                step = step,
+                stake = stake
+            )
+        }
         item { MarketPicker(market, idle) { viewModel.setSymbol(it) } }
         item { MarketChart(market, config, candles, currentPrice) }
         item { TechnicalSignals(indicators, config.strategy) }
@@ -113,6 +132,7 @@ fun TerminalScreen(viewModel: MainViewModel) {
                 running = running,
                 ready = ready,
                 idle = idle,
+                warning = warning,
                 stake = stake,
                 speed = speed,
                 onToggle = { if (running) viewModel.stopBot() else viewModel.startBot() },
@@ -125,8 +145,35 @@ fun TerminalScreen(viewModel: MainViewModel) {
     }
 }
 
+private fun entryWarning(limits: TradeLimits, balance: Double, stake: Double, baseStake: Double): String? {
+    val reason = limits.blockReason(balance, stake) ?: return null
+    val action = when {
+        stake > baseStake && limits.blockReason(balance, baseStake) == null ->
+            "Tap Reset Stake to return to ${money(baseStake)}."
+        reason == EntryBlock.INSUFFICIENT_BALANCE ->
+            "Review the stake in Settings or reset the virtual balance in History."
+        reason == EntryBlock.STAKE_EXCEEDS_LIMIT ->
+            "Review the stake and stop loss in Settings."
+        else -> "Review the limits in Settings or reset the virtual balance in History."
+    }
+    return "${reason.description} $action"
+}
+
 @Composable
-private fun AccountHeader(balance: Double?, running: Boolean, step: Int, stake: Double) {
+private fun AccountHeader(
+    balance: Double?,
+    deposit: Double,
+    limits: TradeLimits,
+    running: Boolean,
+    step: Int,
+    stake: Double
+) {
+    val net = balance?.let { roundMoney(it - roundMoney(deposit)) }
+    val netColor = when {
+        net == null || net == 0.0 -> TextPrimary
+        net > 0 -> ProfitGreen
+        else -> LossRed
+    }
     TradingCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -144,6 +191,18 @@ private fun AccountHeader(balance: Double?, running: Boolean, step: Int, stake: 
                 BotStatus(running)
                 Text("Step $step · ${money(stake)}", fontSize = 12.sp, color = AccentGold)
             }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+                .horizontalScroll(rememberScrollState())
+                .testTag("terminal_balance_limits"),
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally)
+        ) {
+            StatItem("Net vs ${money(deposit)}", net?.let(::signedMoney) ?: "—", netColor)
+            StatItem("Minimum balance", limits.lossFloor?.let(::money) ?: "Off", AccentGold)
+            StatItem("Target balance", limits.profitTarget?.let(::money) ?: "Off", AccentCyan)
         }
     }
 }
@@ -345,6 +404,7 @@ private fun TradingControls(
     running: Boolean,
     ready: Boolean,
     idle: Boolean,
+    warning: String?,
     stake: Double,
     speed: Int,
     onToggle: () -> Unit,
@@ -368,6 +428,7 @@ private fun TradingControls(
             OutlinedButton(
                 onClick = onReset,
                 enabled = ready,
+                modifier = Modifier.testTag("reset_stake_button"),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
@@ -376,7 +437,16 @@ private fun TradingControls(
                 Text("Reset Stake", fontSize = 11.sp)
             }
         }
-        if (!idle) {
+        if (warning != null) {
+            Text(
+                text = warning,
+                modifier = Modifier
+                    .testTag("trade_entry_warning")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = AccentGold,
+                fontSize = 12.sp
+            )
+        } else if (!idle) {
             Text(
                 if (!ready) "Waiting for the saved account." else "Market and speed are fixed until expiry.",
                 color = TextSecondary, fontSize = 12.sp
@@ -385,13 +455,13 @@ private fun TradingControls(
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SignalType.entries.forEach { signal ->
-                TradeButton(signal, stake, idle, Modifier.weight(1f)) { onTrade(signal) }
+                TradeButton(signal, stake, idle && warning == null, Modifier.weight(1f)) { onTrade(signal) }
             }
         }
         Spacer(Modifier.height(12.dp))
         Button(
             onClick = onToggle,
-            enabled = ready,
+            enabled = ready && (running || warning == null),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (running) LossRed.copy(alpha = 0.85f) else PrimaryBlue
             ),

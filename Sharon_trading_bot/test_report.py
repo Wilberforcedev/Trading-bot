@@ -32,6 +32,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn('id="session-summary"', html)
         self.assertIn('id="download-csv"', html)
 
+    def test_optional_balance_panel_includes_defaults_and_local_script(self):
+        html = replay_report.build_report()
+        self.assertRegex(html, r'<details [^>]*id="simulation">')
+        self.assertIn("Simulate balance", html)
+        self.assertIn("function simulateBalance(", html)
+        defaults = {
+            "initialDeposit": 1200, "baseStake": 1, "payoutPercent": 92,
+            "stopLoss": 500, "takeProfit": 1000,
+        }
+        for field, value in defaults.items():
+            self.assertRegex(html, rf'<input id="{field}" [^>]*value="{value}"')
+        for field in ("balance", "profit", "drawdown", "orders", "status", "plot", "step", "reset", "worst"):
+            self.assertIn(f'id="sim-{field}"', html)
+
     def test_report_has_unrounded_cli_fields_in_trade_order(self):
         filename = "AUDCADOTC_2024_2_2_18.csv"
         with (

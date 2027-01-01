@@ -27,7 +27,10 @@ internal data class BacktestRequest(
             "Fixed ${money(config.baseStake)}"
         }
         val payout = (config.payoutPercentage * 100).roundToInt()
-        return "$strategy · $expiration min · $payout% payout\n$stakes · Start ${money(config.initialDeposit)}"
+        fun limit(amount: Double) = if (amount == 0.0) "Off" else money(amount)
+        return "$strategy · $expiration min · $payout% payout\n" +
+            "$stakes · Start ${money(config.initialDeposit)}\n" +
+            "Stop loss ${limit(config.stopLoss)} · Take profit ${limit(config.takeProfit)}"
     }
 
     fun replay(file: String, candles: List<Candle>): BacktestSummary {
@@ -50,7 +53,9 @@ internal data class BacktestRequest(
             martingaleMultiplier = config.martingaleMultiplier,
             initialDeposit = config.initialDeposit,
             mlThreshold = config.mlThreshold,
-            maxMartingaleSteps = config.maxMartingaleSteps
+            maxMartingaleSteps = config.maxMartingaleSteps,
+            stopLoss = config.stopLoss,
+            takeProfit = config.takeProfit
         )
     }
 }

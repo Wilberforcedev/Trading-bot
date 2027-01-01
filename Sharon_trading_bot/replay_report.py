@@ -35,7 +35,9 @@ def build_report():
     data = json.dumps(samples, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     html = (TEMPLATE / "index.html").read_text(encoding="utf-8")
     styles = (TEMPLATE / "report.css").read_text(encoding="utf-8")
-    script = (TEMPLATE / "report.js").read_text(encoding="utf-8")
+    script = "\n".join(
+        (TEMPLATE / name).read_text(encoding="utf-8") for name in ("balance.js", "report.js")
+    )
     return html.replace("/* styles */", styles).replace("/* script */", script).replace("<!-- samples -->", data)
 
 

@@ -12,6 +12,7 @@ import com.example.tradingbot.model.MarketSymbol
 import com.example.tradingbot.model.MarketSymbols
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.Trade
+import com.example.tradingbot.model.TradeLimits
 import com.example.tradingbot.model.TradeStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -193,6 +194,7 @@ class LiveTradingEngine(
             plan = updated
             resetStake()
         }
+        if (isBotRunning.value && activeTrades.value.isEmpty()) checkEntryLimits()
     }
 
     fun setSimulationSpeed(speed: Int) = command {
@@ -241,7 +243,7 @@ class LiveTradingEngine(
     }
 
     fun startBot() = command {
-        if (isBotRunning.value) return@command
+        if (isBotRunning.value || !checkEntryLimits()) return@command
         _isBotRunning.value = true
         nextSignalCheck = System.currentTimeMillis() + 2_000L / simulationSpeed.value
         log("Bot started with ${config.strategy.displayName}")
@@ -270,7 +272,6 @@ class LiveTradingEngine(
             settings.mlThreshold
         ) ?: return
 
-        lastAutomaticEntry = now
         openTrade(signal, automatic = true)
     }
 
@@ -282,15 +283,18 @@ class LiveTradingEngine(
         openTrade(signal, automatic = false)
     }
 
-    private fun openTrade(signal: SignalType, automatic: Boolean) {
-        val stake = currentStake.value
-        val balance = repository.balance.value
-        if (!stake.isFinite() || stake <= 0 || !balance.isFinite() || stake > balance) {
-            log("Cannot place a ${money(stake)} trade with a balance of ${money(balance)}.")
-            if (automatic) pauseBot()
-            return
-        }
+    private fun checkEntryLimits(): Boolean {
+        val reason = TradeLimits(config).blockReason(repository.balance.value, currentStake.value)
+            ?: return true
+        pauseBot()
+        log(reason.description)
+        notifyUser(reason.description)
+        return false
+    }
 
+    private fun openTrade(signal: SignalType, automatic: Boolean) {
+        if (!checkEntryLimits()) return
+        val stake = currentStake.value
         val now = System.currentTimeMillis()
         val settings = config
         val trade = Trade(
@@ -311,6 +315,7 @@ class LiveTradingEngine(
             storageError("Could not open the order. Reload the account before trying again.", error)
             return
         }
+        if (automatic) lastAutomaticEntry = now
         _activeTrades.value = listOf(trade)
         val source = if (automatic) "BOT" else "MANUAL"
         val price = "%.5f".format(Locale.US, trade.entryPrice)
@@ -332,6 +337,8 @@ class LiveTradingEngine(
         }
         log("${trade.type} $result. Step ${martingaleStep.value} at ${money(currentStake.value)}.")
         _activeTrades.value = emptyList()
+        // Use the settled balance and the next step, including any reset requested at expiry.
+        if (isBotRunning.value) checkEntryLimits()
     }
 
     fun resetMartingale() = command { resetStake() }

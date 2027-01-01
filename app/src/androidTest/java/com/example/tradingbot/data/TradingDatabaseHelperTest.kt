@@ -167,6 +167,23 @@ class TradingDatabaseHelperTest {
     }
 
     @Test
+    fun fractionalPayoutsSurviveRepeatedSettlementAndRestart() {
+        helper.restore(1.0)
+        repeat(10) { index ->
+            val pending = order("small-$index").copy(stake = 0.50)
+            helper.openTrade(pending)
+            helper.settle(pending.settle(1.25, 0.29))
+        }
+        reopen()
+        val restored = helper.restore(1200.0)
+        assertEquals(2.50, restored.balance, 0.0)
+        assertTrue(restored.history.all { it.profitLoss == 0.15 })
+        val last = order("last").copy(stake = restored.balance)
+        helper.openTrade(last)
+        assertEquals(0.0, helper.settle(last.settle(0.75, 0.29)), 0.0)
+    }
+
+    @Test
     fun failedBalanceWriteRollsBackTheTradeAndAllowsRetry() {
         helper.restore(100.0)
         val pending = order("retry")

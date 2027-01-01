@@ -12,6 +12,7 @@ import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
 import com.example.tradingbot.model.Trade
 import com.example.tradingbot.model.TradeStatus
+import com.example.tradingbot.model.roundMoney
 
 internal data class AccountSnapshot(val balance: Double, val history: List<Trade>, val interrupted: Int)
 
@@ -59,7 +60,7 @@ internal class TradingDatabaseHelper(context: Context, name: String = "trading_b
 
     fun restore(initialBalance: Double): AccountSnapshot = writableDatabase.transaction {
         // The old balance can be zero. History may have been cleared or the balance reset.
-        execSQL("INSERT OR IGNORE INTO account(id, balance) VALUES (1, ?)", arrayOf(initialBalance))
+        execSQL("INSERT OR IGNORE INTO account(id, balance) VALUES (1, ?)", arrayOf(roundMoney(initialBalance)))
 
         // The simulator did not run while the process was stopped. There is no closing quote.
         val interrupted = update(
@@ -113,8 +114,9 @@ internal class TradingDatabaseHelper(context: Context, name: String = "trading_b
         )
         val changed = update("trades", result, "id = ? AND status = 'ACTIVE'", arrayOf(trade.id))
         if (changed != 1) throw SQLiteException("Order is no longer open")
-        execSQL("UPDATE account SET balance = balance + ? WHERE id = 1", arrayOf(trade.profitLoss))
-        readBalance()
+        val updated = roundMoney(readBalance() + trade.profitLoss)
+        execSQL("UPDATE account SET balance = ? WHERE id = 1", arrayOf(updated))
+        updated
     }
 
     fun clearHistory() {
@@ -122,9 +124,9 @@ internal class TradingDatabaseHelper(context: Context, name: String = "trading_b
     }
 
     fun resetBalance(amount: Double) {
-        require(amount.isFinite() && amount > 0)
+        require(amount.isFinite() && amount >= 0.01)
         val changed = writableDatabase.update(
-            "account", contentValuesOf("balance" to amount),
+            "account", contentValuesOf("balance" to roundMoney(amount)),
             "id = 1 AND NOT EXISTS (SELECT 1 FROM trades WHERE status = 'ACTIVE')", null
         )
         if (changed != 1) throw SQLiteException("The account is missing or has an open trade")
@@ -135,7 +137,7 @@ internal class TradingDatabaseHelper(context: Context, name: String = "trading_b
             if (!it.moveToFirst()) throw SQLiteException("Missing simulator account")
             val amount = it.getDouble(0)
             if (!amount.isFinite()) throw SQLiteException("Invalid simulator balance")
-            amount
+            roundMoney(amount)
         }
     }
 }

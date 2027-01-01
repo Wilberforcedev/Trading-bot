@@ -3,6 +3,7 @@ package com.example.tradingbot.ui
 import com.example.tradingbot.engine.BacktestEngine
 import com.example.tradingbot.model.BotConfig
 import com.example.tradingbot.model.Candle
+import com.example.tradingbot.model.EntryBlock
 import com.example.tradingbot.model.SignalType
 import com.example.tradingbot.model.StrategyType
 import org.junit.Assert.assertEquals
@@ -52,5 +53,29 @@ class ReplayFixtureTest {
         assertTrue(strict.replay("flat", sample).trades.isEmpty())
         assertEquals(9, lower.replay("flat", sample).totalOrders)
         assertTrue(lower.description().contains("55%"))
+    }
+
+    @Test
+    fun eachReplayUsesTheLimitsShownInItsSettings() {
+        val config = BotConfig(
+            strategy = StrategyType.PRICE_ACTION_TREND,
+            baseStake = 1.0,
+            stopLoss = 0.50,
+            takeProfit = 0.0
+        )
+        val sample = List(45) { index ->
+            val price = index + 1.0
+            Candle(60L * (index + 1), price, price, price, price)
+        }
+        val guarded = BacktestRequest(config, 1, useMartingale = false)
+        val target = guarded.copy(config = config.copy(stopLoss = 0.0, takeProfit = 1.84))
+
+        assertTrue(guarded.description().contains("Stop loss ${money(0.50)} · Take profit Off"))
+        assertTrue(target.description().contains("Stop loss Off · Take profit ${money(1.84)}"))
+        assertEquals(EntryBlock.STAKE_EXCEEDS_LIMIT, guarded.replay("rising", sample).stopReason)
+        val result = target.replay("rising", sample)
+        assertEquals(EntryBlock.PROFIT_TARGET, result.stopReason)
+        assertEquals(2, result.wins)
+        assertEquals(1.84, result.netProfit, 0.0)
     }
 }

@@ -78,6 +78,29 @@ aside { padding: 17px 0 8px }
 #selection { font-size: 13px; display: flex; gap: 7px 14px; flex-wrap: wrap }
 .steps { gap: 6px }
 .steps button { padding: 6px 11px }
+.simulation { padding: 0 20px }
+.simulation[open] { padding-bottom: 16px }
+.simulation summary { padding: 14px 0; font-size: 16px; font-weight: 650; cursor: pointer }
+.simulation summary::marker { color: var(--mint) }
+.simulation summary span, .simulation label, .simulation dt { font-size: 12px; color: var(--muted); font-weight: 400 }
+.simulation summary span { margin-left: 8px; white-space: nowrap }
+.simulation p { margin: 0; font-size: 12px }
+#sim-inputs, #sim-values:not([hidden]) { display: grid; gap: 10px; margin: 12px 0 0 }
+#sim-inputs { grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)) }
+#sim-inputs input { display: block; width: 100%; margin-top: 4px; padding: 7px 8px; color: var(--text); font-size: 14px }
+#sim-inputs input:invalid { border-color: var(--red) }
+#sim-values { grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); padding-top: 12px }
+#sim-values dd { margin: 2px 0 0; font-weight: 600; font-size: 16px; overflow-wrap: anywhere }
+#sim-status:not(:empty) { margin-top: 10px }
+#sim-reset, #sim-worst { font-size: 12px; padding: 7px 10px; flex-shrink: 0 }
+#sim-curve { margin: 14px 0 0; border-top: 1px solid var(--line); padding-top: 12px }
+#sim-curve figcaption { font-size: 13px; flex-wrap: wrap; gap: 6px }
+#sim-plot { width: 100%; height: 102px; margin: 8px 0 0; cursor: crosshair }
+#sim-plot > * { vector-effect: non-scaling-stroke }
+#sim-start { stroke: var(--muted); opacity: .55 }
+#sim-marker { stroke: var(--text) }
+#sim-step { display: block; width: 100%; accent-color: var(--mint); padding: 0; margin: 0; cursor: pointer }
+#sim-point { display: block; margin-top: 6px; font-size: 13px }
 .log { overflow: hidden }
 .log > .row { padding: 14px 20px; flex-wrap: wrap }
 #log-count { margin-left: 5px }
@@ -120,6 +143,8 @@ footer { margin: 20px 0 32px; font-size: 12px }
   .chart p, #selection { font-size: 12px }
   .legend { gap: 7px; font-size: 11px }
   .steps button { padding: 6px 8px }
+  .simulation { padding: 0 12px }
+  #sim-inputs input { font-size: 16px }
   .log > .row { padding: 10px 12px }
   td, th { font-size: 12px; padding: 9px 8px }
 }
@@ -129,6 +154,9 @@ footer { margin: 20px 0 32px; font-size: 12px }
   tr > :nth-child(4), tr > :nth-child(5) { display: none }
   .overview > div { padding: 0 4px }
   .overview b { font-size: 15px }
+  .simulation summary span { font-size: 10px; margin-left: 3px }
+  #sim-inputs, #sim-values { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #sim-inputs label:first-child { grid-column: 1 / -1 }
   .log > .row { gap: 8px }
   .log-actions { width: 100% }
   .log-actions > * { min-width: 0; flex: 1; padding: 10px 6px }
